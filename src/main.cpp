@@ -4,11 +4,16 @@
  * The PC tool (tools/board_test.py) sends one command per line over SEGGER RTT (through the ST-Link) and reads
  * one result line starting with "= ". Messages for the operator start with "# ", errors with "! ".
  *
- * Logic tests only for now: the power stage is NOT driven. Its pins stay inputs (reset state): high side gate
- * inputs have pull-downs and low side inputs are active low with a floating input = off (EFeru schematic),
- * so all MOSFETs stay off.
+ * The power stage is not driven until a power stage command. Before that its pins stay inputs (reset state): high
+ * side gate inputs have pull-downs and low side inputs are active low with a floating input = off (EFeru
+ * schematic), so all MOSFETs stay off.
  *
- * Commands:
+ * Power stage commands (motor R = right / TIM1, L = left / TIM8):
+ *   switch_test.cpp (stages 4a, 4b, timer registers): GATE, BRK, SW
+ *   motor_test.cpp (stages 4c to 5, SimpleFOC): DRV, PAIR, OL, FOC, STOP
+ * The two never run in the same start-up (powerMode).
+ *
+ * Logic commands:
  *   ?              identification: firmware version, MCU unique ID, CPUID, button level at start-up
  *   LED <0|1>      status LED
  *   IN             digital inputs: button, charger, break inputs, hall states
@@ -18,14 +23,14 @@
  *   HALL <s>       watch the hall sensors for <s> seconds while the wheels are turned by hand
  *   OFF            release the power latch (the board switches off when the button is not pressed)
  */
-#include <Arduino.h>
-#include <RTTStream.h>
+#include "tester.h"
 #include "board_f103_gen1_dual.h"
 
 #define FW_NAME    "boardtest"
-#define FW_VERSION 1
+#define FW_VERSION 2
 
-static RTTStream rtt;
+RTTStream rtt;
+int powerMode = 0;
 // button level read at the very start: high when the board was switched on with the button
 static int bootButton = -1;
 static HardwareSerial uart2(PIN_U2_RX, PIN_U2_TX);
@@ -53,6 +58,29 @@ static int hallLeft() {
 static int hallRight() {
   return digitalRead(PIN_HALL_R_U) | (digitalRead(PIN_HALL_R_V) << 1) | (digitalRead(PIN_HALL_R_W) << 2);
 }
+int hallState(int motor) { return motor ? hallLeft() : hallRight(); }
+
+int motorIndex(const char *name) {
+  if (name == nullptr) return -1;
+  if (strcmp(name, "R") == 0) return 0;
+  if (strcmp(name, "L") == 0) return 1;
+  return -1;
+}
+
+const uint32_t GATE_PINS[2][6] = {
+  {PIN_R_UH, PIN_R_VH, PIN_R_WH, PIN_R_UL, PIN_R_VL, PIN_R_WL},
+  {PIN_L_UH, PIN_L_VH, PIN_L_WH, PIN_L_UL, PIN_L_VL, PIN_L_WL},
+};
+
+void readGates(int motor, char *out) {
+  for (int i = 0; i < 6; i++) out[i] = digitalRead(GATE_PINS[motor][i]) ? '1' : '0';
+  out[6] = 0;
+}
+
+int vbusCentivolts() {
+  // centivolts: printf has no float support in this core (newlib nano)
+  return (int)(analogRead(PIN_VBUS) * 3.3f / 4095.0f * VBUS_GAIN * 100.0f);
+}
 
 static void cmdInputs() {
   rtt.printf("= IN button=%d charger=%d break_l=%d break_r=%d hall_l=%d hall_r=%d\n",
@@ -62,7 +90,6 @@ static void cmdInputs() {
 
 static void cmdAdc() {
   int vbus = analogRead(PIN_VBUS);
-  // centivolts: printf has no float support in this core (newlib nano)
   int centivolts = (int)(vbus * 3.3f / 4095.0f * VBUS_GAIN * 100.0f);
   rtt.printf("= ADC vbus=%d dc_l=%d dc_r=%d button=%d vds_lu=%d vds_lv=%d vds_ru=%d vds_rv=%d vbus_cv=%d\n",
              vbus, analogRead(PIN_DC_LEFT), analogRead(PIN_DC_RIGHT), analogRead(PIN_BUTTON),
@@ -147,10 +174,17 @@ static void cmdOff() {
 static void runCommand(char *line) {
   char *cmd = strtok(line, " ");
   if (cmd == nullptr) return;
-  char *a1 = strtok(nullptr, " ");
-  char *a2 = strtok(nullptr, " ");
-  int n1 = a1 ? atoi(a1) : 0;
-  int n2 = a2 ? atoi(a2) : 0;
+  // up to 6 words after the command, as numbers (0 when missing). Power stage commands start with the motor
+  // letter: their numbers are the words after it.
+  char *words[6] = {};
+  int n[6] = {};
+  for (int i = 0; i < 6; i++) {
+    words[i] = strtok(nullptr, " ");
+    n[i] = words[i] ? atoi(words[i]) : 0;
+  }
+  int n1 = n[0], n2 = n[1];
+  int motor = motorIndex(words[0]);
+  const int *after = &n[1];
 
   if (strcmp(cmd, "?") == 0) cmdIdentify();
   else if (strcmp(cmd, "LED") == 0) cmdLed(n1);
@@ -160,6 +194,14 @@ static void runCommand(char *line) {
   else if (strcmp(cmd, "BUZ") == 0) cmdBuzzer(n1, n2);
   else if (strcmp(cmd, "HALL") == 0) cmdHall(n1);
   else if (strcmp(cmd, "OFF") == 0) cmdOff();
+  else if (strcmp(cmd, "GATE") == 0) cmdGate(motor, after);
+  else if (strcmp(cmd, "BRK") == 0) cmdBreak(n);
+  else if (strcmp(cmd, "SW") == 0) cmdSwitch(motor, after);
+  else if (strcmp(cmd, "DRV") == 0) cmdDriver(motor, after);
+  else if (strcmp(cmd, "PAIR") == 0) cmdPair(motor, after);
+  else if (strcmp(cmd, "OL") == 0) cmdOpenLoop(motor, after);
+  else if (strcmp(cmd, "FOC") == 0) cmdFoc(motor, after);
+  else if (strcmp(cmd, "STOP") == 0) cmdStop();
   else rtt.printf("! unknown command: %s\n", cmd);
 }
 

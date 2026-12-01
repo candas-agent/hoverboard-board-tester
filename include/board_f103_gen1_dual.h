@@ -47,6 +47,20 @@
 #define PIN_VDS_R_U      PC4
 #define PIN_VDS_R_V      PC5
 
-// Power stage (not driven by the logic tests)
-// right motor TIM1: high PA8 PA9 PA10, low PB13 PB14 PB15
-// left motor  TIM8: high PC6 PC7 PC8,  low PA7  PB0  PB1
+// Power stage gate driver inputs: high sides active high (pull-down), low sides ACTIVE LOW (floating = off).
+// No timer remap: TIMx CH1..3 = phases U, V, W, CH1N..3N = their low sides.
+#define PIN_R_UH         PA8    // right motor, TIM1
+#define PIN_R_VH         PA9
+#define PIN_R_WH         PA10
+#define PIN_R_UL         PB13
+#define PIN_R_VL         PB14
+#define PIN_R_WL         PB15
+#define PIN_L_UH         PC6    // left motor, TIM8
+#define PIN_L_VH         PC7
+#define PIN_L_WH         PC8
+#define PIN_L_UL         PA7
+#define PIN_L_VL         PB0
+#define PIN_L_WL         PB1
+
+// Hoverboard hub motors: 15 pole pairs (Split_Hoverboard_SimpleFOC config.h, foc-testbench equiv tests)
+#define POLE_PAIRS       15
