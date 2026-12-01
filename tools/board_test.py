@@ -240,7 +240,8 @@ def stage_power(op, row, args):
     if not op.ask_yes("  REMOVE the ST-Link 3.3 V wire now (keep GND, SWDIO, SWCLK). Both motors plugged, halls "
                       f"included. Supply set to {SUPPLY} but still OFF. Done?"):
         return False
-    row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
+    op.wait_ok("  Switch the lab supply ON now (the board stays off until the button is pressed).", button="Supply is ON")
+    row["supply_v"] = op.ask_float("  Supply voltage shown on the supply [V]:")
     row["idle_ma"] = op.ask_float("  Current on the supply display, button NOT pressed [mA]:")
     if row["idle_ma"] > 20:
         op.say("  WARNING: current flows while the board is off (leak or short on the power stage)")
@@ -377,7 +378,8 @@ def power_on(op, args, row, supply, setup):
     if not op.ask_yes(f"  ST-Link 3.3 V wire REMOVED (keep GND, SWDIO, SWCLK). {setup}. Supply set to {supply} "
                       "but still OFF. Done?"):
         return False
-    row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
+    op.wait_ok("  Switch the lab supply ON now (the board stays off until the button is pressed).", button="Supply is ON")
+    row["supply_v"] = op.ask_float("  Supply voltage shown on the supply [V]:")
     op.wait_ok("  Press the power button and KEEP IT PRESSED.", button="Holding it")
     if not wait_for(lambda: swd.board_present(args.probe), 10):
         op.say("  the MCU does not answer: no logic supply")
