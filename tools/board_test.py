@@ -95,6 +95,8 @@ STAGES = {
     "5": ("foc", ["foc_r", "foc_l"]),
 }
 STAGE_IDS = list(STAGES)
+# a power stage drives the MOSFETs: it runs only after the stage that checks what it relies on has passed
+REQUIRES = {"4b": "4a", "4c": "4b", "5": "4b"}
 
 
 def pass_fail(ok):
@@ -339,17 +341,21 @@ def stage_gates(op, row, args):
         # which timer each break input stops (datasheet: PB12 = TIM1_BKIN, PA6 = TIM8_BKIN; not verified)
         timers = {}
         for pins, name in ((1, "PA6"), (2, "PB12")):
-            b = fw.command(f"BRK {pins}")
+            b = fw.command(f"BRK {pins} 0")
             hit = [t.upper() for t in ("tim1", "tim8") if b[t] == "1"]
             timers[name] = "+".join(hit) or "none"
         row["brk_map"] = f"PA6={timers['PA6']} PB12={timers['PB12']}"
         row["brk_pins"] = pass_fail(sorted(timers.values()) == ["TIM1", "TIM8"])
-        both = fw.command("BRK 3")
-        row["brk_off"] = pass_fail(both["tim1"] == "1" and both["tim8"] == "1"
-                                   and both["gates_r"] == GATES_OFF and both["gates_l"] == GATES_OFF)
-        op.say(f"  break inputs: {row['brk_map']}; both low: gates R {both['gates_r']} L {both['gates_l']}")
-        if row["brk_off"] == "FAIL":
-            row["note"] += "break both: " + " ".join(f"{k}={v}" for k, v in both.items() if k != "args") + "; "
+        # both inputs low, with a high side (U, switch 0) then a low side (U, switch 3) on: all outputs must go off
+        bad = []
+        for sw in (0, 3):
+            b = fw.command(f"BRK 3 {sw}")
+            if not (b["tim1"] == "1" and b["tim8"] == "1" and b["gates_r"] == GATES_OFF and b["gates_l"] == GATES_OFF):
+                bad.append(f"{SW_NAMES[sw]} on: tim1={b['tim1']} tim8={b['tim8']} R {b['gates_r']} L {b['gates_l']}")
+        row["brk_off"] = pass_fail(not bad)
+        op.say(f"  break inputs: {row['brk_map']}; outputs off during a break: {row['brk_off']}")
+        if bad:
+            row["note"] += "break both: " + ", ".join(bad) + "; "
     return True
 
 
@@ -385,10 +391,19 @@ def power_on(op, args, row, supply, setup):
     return True
 
 
-def power_off(op, fw):
-    fw.command("STOP")
-    fw.command("OFF")
+def power_off(op, args):
+    """End of a power stage, also after an error: outputs off, latch released, supply off."""
+    try:
+        with swd.Firmware(args.elf, args.probe) as fw:
+            fw.command("STOP")
+            fw.command("OFF")
+    except Exception as e:  # the operator switches the supply off anyway
+        op.say(f"  could not stop the board over SWD: {e}")
     op.wait_ok("  Switch the supply OFF.", button="Done")
+
+
+def gates_ok(answer):
+    return answer["gates_r"] == GATES_OFF and answer["gates_l"] == GATES_OFF
 
 
 def stage_switches(op, row, args):
@@ -396,17 +411,18 @@ def stage_switches(op, row, args):
     op.say("  A shorted MOSFET or gate driver shows as a drop of the bus voltage (PC2): the ramp stops at once.")
     if not power_on(op, args, row, SW_SUPPLY, "Both motor PHASE wires UNPLUGGED (halls may stay)"):
         return False
-    with swd.Firmware(args.elf, args.probe) as fw:
-        failed = None
-        for motor in "RL":
-            for sw in SW_ORDER:
-                r = fw.command(f"SW {motor} {sw} {SW_DROP_CV}", timeout=5)
-                if r["ok"] != "1":
-                    failed = (motor, sw, r)
+    try:
+        with swd.Firmware(args.elf, args.probe) as fw:
+            failed = None
+            for motor in "RL":
+                for sw in SW_ORDER:
+                    r = fw.command(f"SW {motor} {sw} {SW_DROP_CV}", timeout=5)
+                    if r["ok"] != "1":
+                        failed = (motor, sw, r)
+                        break
+                row[f"sw_{motor.lower()}"] = pass_fail(failed is None)
+                if failed:
                     break
-            row[f"sw_{motor.lower()}"] = pass_fail(failed is None)
-            if failed:
-                break
         if failed:
             motor, sw, r = failed
             row["sw_detail"] = (f"{motor} {SW_NAMES[sw]} duty {r['duty']}/1000 PC2 {int(r['base_cv']) / 100:.2f} -> "
@@ -414,42 +430,73 @@ def stage_switches(op, row, args):
             op.say(f"  FAIL: {row['sw_detail']}. Stopped: no other MOSFET switched on.")
         else:
             row["sw_detail"] = "12 switches, no drop"
-        power_off(op, fw)
+    finally:
+        power_off(op, args)
     return True
+
+
+def start_driver(op, fw, motor, row, details):
+    """SimpleFOC driver of one motor; True when its outputs read off afterwards."""
+    d = fw.command(f"DRV {motor} {int(row['supply_v'] * 100)}", timeout=5)
+    if d["ok"] == "1" and gates_ok(d):
+        return True
+    details.append(f"{motor} driver: ok={d['ok']} gates R {d.get('gates_r')} L {d.get('gates_l')} (want {GATES_OFF})")
+    op.say(f"  motor {motor}: {details[-1]}")
+    return False
+
+
+def run_pairs(fw, motor):
+    """The 6 pairs, stopped at the first one that fails. Returns (all ok, hall states, failure text)."""
+    halls = []
+    for hi, lo in PAIRS:
+        r = fw.command(f"PAIR {motor} {hi} {lo} {PAIR_CV} {PAIR_MS}", timeout=3)
+        halls.append(int(r["hall"]))
+        third = 3 - hi - lo
+        g = r["gates"]
+        # third phase off (high 0, low 1) and low side of <lo> on (0): PHASE_OFF is not trusted (#60)
+        if r["ok"] != "1" or g[third] != "0" or g[third + 3] != "1" or g[lo + 3] != "0":
+            return False, halls, f"pair {hi}->{lo}: ok={r['ok']} break={r['bif']} gates {g}"
+    return True, halls, ""
 
 
 def stage_motors(op, row, args):
     op.say(f"\n--- Stage 4c: motors (lab supply {MOTOR_SUPPLY})")
     if not power_on(op, args, row, MOTOR_SUPPLY, "Both motors plugged (phases and halls), wheels FREE to turn"):
         return False
-    supply_cv = int(row["supply_v"] * 100)
     details = []
-    with swd.Firmware(args.elf, args.probe) as fw:
-        for motor in "RL":
-            side = motor.lower()
-            if fw.command(f"DRV {motor} {supply_cv}", timeout=5)["ok"] != "1":
+    try:
+        with swd.Firmware(args.elf, args.probe) as fw:
+            for motor in "RL":
+                side = motor.lower()
                 row[f"pair_{side}"] = row[f"ol_{side}"] = "FAIL"
-                details.append(f"{motor} driver init failed")
-                continue
-            # each pair aligns the rotor on its own position: 6 distinct hall states when every MOSFET conducts
-            halls, ok = [], True
-            for hi, lo in PAIRS:
-                r = fw.command(f"PAIR {motor} {hi} {lo} {PAIR_CV} {PAIR_MS}", timeout=3)
-                halls.append(int(r["hall"]))
-                ok = ok and r["ok"] == "1"
-            row[f"pair_{side}"] = pass_fail(ok and sorted(halls) == [1, 2, 3, 4, 5, 6])
-            # open loop both ways: hall changes in sequence, opposite directions
-            runs = [fw.command(f"OL {motor} {OL_CV} {sign * OL_CRAD} {OL_SECONDS}", timeout=OL_SECONDS + 3)
-                    for sign in (1, -1)]
-            good = all(r["ok"] == "1" and int(r["invalid"]) == 0 and int(r["changes"]) >= OL_MIN_CHANGES
-                       and abs(int(r["steps"])) >= 0.8 * int(r["changes"]) for r in runs)
-            opposite = int(runs[0]["steps"]) * int(runs[1]["steps"]) < 0
-            row[f"ol_{side}"] = pass_fail(good and opposite)
-            details.append(f"{motor} halls {','.join(map(str, halls))} open loop steps/changes "
-                           f"{runs[0]['steps']}/{runs[0]['changes']} {runs[1]['steps']}/{runs[1]['changes']}")
-            op.say(f"  motor {motor}: pairs {row[f'pair_{side}']}, open loop {row[f'ol_{side}']} ({details[-1]})")
+                if not start_driver(op, fw, motor, row, details):
+                    break
+                # each pair aligns the rotor on its own position: 6 distinct hall states when every MOSFET conducts
+                ok, halls, failure = run_pairs(fw, motor)
+                row[f"pair_{side}"] = pass_fail(ok and sorted(halls) == [1, 2, 3, 4, 5, 6])
+                details.append(f"{motor} halls {','.join(map(str, halls))} {failure}".strip())
+                if not ok:
+                    op.say(f"  motor {motor}: {details[-1]}. Stopped.")
+                    break
+                # open loop both ways: hall changes in sequence, opposite directions
+                runs = []
+                for sign in (1, -1):
+                    r = fw.command(f"OL {motor} {OL_CV} {sign * OL_CRAD} {OL_SECONDS}", timeout=OL_SECONDS + 3)
+                    runs.append(r)
+                    if r["ok"] != "1":
+                        break
+                good = len(runs) == 2 and all(
+                    r["ok"] == "1" and int(r["invalid"]) == 0 and int(r["changes"]) >= OL_MIN_CHANGES
+                    and abs(int(r["steps"])) >= 0.8 * int(r["changes"]) for r in runs)
+                row[f"ol_{side}"] = pass_fail(good and int(runs[0]["steps"]) * int(runs[1]["steps"]) < 0)
+                details.append(f"{motor} open loop " + " ".join(
+                    f"steps/changes {r['steps']}/{r['changes']} ok={r['ok']} break={r['bif']}" for r in runs))
+                op.say(f"  motor {motor}: pairs {row[f'pair_{side}']}, open loop {row[f'ol_{side}']} ({details[-1]})")
+                if row[f"ol_{side}"] == "FAIL":
+                    break
+    finally:
         row["motor_detail"] = "; ".join(details)
-        power_off(op, fw)
+        power_off(op, args)
     return True
 
 
@@ -457,24 +504,26 @@ def stage_foc(op, row, args):
     op.say(f"\n--- Stage 5: FOC (lab supply {FOC_SUPPLY})")
     if not power_on(op, args, row, FOC_SUPPLY, "Both motors plugged (phases and halls), wheels FREE to turn"):
         return False
-    supply_cv = int(row["supply_v"] * 100)
     details = []
-    with swd.Firmware(args.elf, args.probe) as fw:
-        for motor in "RL":
-            side = motor.lower()
-            if fw.command(f"DRV {motor} {supply_cv}", timeout=5)["ok"] != "1":
+    try:
+        with swd.Firmware(args.elf, args.probe) as fw:
+            for motor in "RL":
+                side = motor.lower()
                 row[f"foc_{side}"] = "FAIL"
-                details.append(f"{motor} driver init failed")
-                continue
-            r = fw.command(f"FOC {motor} {FOC_ALIGN_CV} {FOC_CV} {FOC_SECONDS}", timeout=2 * FOC_SECONDS + 15)
-            vel_p, vel_n = int(r["vel_p"]), int(r["vel_n"])
-            row[f"foc_{side}"] = pass_fail(r["init"] == "1" and r["ok"] == "1"
-                                           and vel_p >= FOC_MIN_CRAD and vel_n <= -FOC_MIN_CRAD)
-            details.append(f"{motor} init {r['init']} dir {r['dir']} velocity {vel_p / 100:.1f} / {vel_n / 100:.1f} "
-                           "rad/s")
-            op.say(f"  motor {motor}: FOC {row[f'foc_{side}']} ({details[-1]})")
+                if not start_driver(op, fw, motor, row, details):
+                    break
+                r = fw.command(f"FOC {motor} {FOC_ALIGN_CV} {FOC_CV} {FOC_SECONDS}", timeout=2 * FOC_SECONDS + 15)
+                vel_p, vel_n = int(r["vel_p"]), int(r["vel_n"])
+                row[f"foc_{side}"] = pass_fail(r["init"] == "1" and r["ok"] == "1"
+                                               and vel_p >= FOC_MIN_CRAD and vel_n <= -FOC_MIN_CRAD)
+                details.append(f"{motor} init {r['init']} ok {r['ok']} break {r['bif']} dir {r['dir']} velocity "
+                               f"{vel_p / 100:.1f} / {vel_n / 100:.1f} rad/s")
+                op.say(f"  motor {motor}: FOC {row[f'foc_{side}']} ({details[-1]})")
+                if r["ok"] != "1":
+                    break
+    finally:
         row["foc_detail"] = "; ".join(details)
-        power_off(op, fw)
+        power_off(op, args)
     return True
 
 
@@ -604,6 +653,13 @@ def test_board(op, args, history, row):
               "4c": stage_motors, "5": stage_foc}
     for i in range(STAGE_IDS.index(start), len(STAGE_IDS)) if start != "0" else []:
         stage = STAGE_IDS[i]
+        if stage in REQUIRES:
+            needed = REQUIRES[stage]
+            known = dict(status)
+            known.update({k: v for k, v in row.items() if v != ""})
+            if any(known.get(c) != "PASS" for c in STAGES[needed][1]):
+                op.say(f"  stage {stage} needs stage {needed} passed first")
+                break
         result = stages[stage](op, row, args)
         if result is False:
             op.say(f"  stage {stage} stopped")

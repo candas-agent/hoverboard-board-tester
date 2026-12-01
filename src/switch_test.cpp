@@ -17,8 +17,8 @@
  * Commands:
  *   GATE <R|L> <switch> <duty>   LOGIC ONLY (refused above 5 V): one switch at duty/1000 for 2 ms, the 12 gate
  *                                pins read back, then off. switch: 0 1 2 = U V W high, 3 4 5 = U V W low.
- *   BRK <pins>                   LOGIC ONLY: U high of both motors on, then pins forced low (1 = PA6, 2 = PB12,
- *                                3 = both): which timer breaks, gate levels during the break.
+ *   BRK <pins> <switch>          LOGIC ONLY: switch <switch> of both motors on (duty 1000), then pins forced low
+ *                                (1 = PA6, 2 = PB12, 3 = both): which timer breaks, gate levels during the break.
  *   SW <R|L> <switch> <drop>     POWER: duty ramp 5 % -> 95 % (20 ms per 5 % step), stops as soon as PC2 drops more
  *                                than <drop> centivolts below its level before the test, or the break fires.
  *                                A high side first gets ~5 ms of its low side on to charge the bootstrap capacitor.
@@ -147,9 +147,9 @@ void cmdGate(int m, const int *n) {
 }
 
 void cmdBreak(const int *n) {
-  int pins = n[0];
-  if (pins < 1 || pins > 3) {
-    rtt.printf("! BRK <1 PA6 | 2 PB12 | 3 both>\n");
+  int pins = n[0], sw = n[1];
+  if (pins < 1 || pins > 3 || sw < 0 || sw > 5) {
+    rtt.printf("! BRK <1 PA6 | 2 PB12 | 3 both> <switch 0..5>\n");
     return;
   }
   if (vbusCentivolts() > LOGIC_MAX_CV) {
@@ -157,10 +157,10 @@ void cmdBreak(const int *n) {
     return;
   }
   if (!enterRegisterTests()) return;
-  // U high of both motors on all the time
-  bool started = switchStart(0, 0) && switchStart(1, 0);
-  switchDuty(0, 0, 1000);
-  switchDuty(1, 0, 1000);
+  // the same switch of both motors on all the time
+  bool started = switchStart(0, sw) && switchStart(1, sw);
+  switchDuty(0, sw, 1000);
+  switchDuty(1, sw, 1000);
   delay(2);
   // the comparator outputs are pulled up and pulled low by an NPN: driving them low is safe
   if (pins & 1) { digitalWrite(PA6, LOW); pinMode(PA6, OUTPUT); }
@@ -172,9 +172,9 @@ void cmdBreak(const int *n) {
   readGates(1, gl);
   pinMode(PA6, INPUT);
   pinMode(PB12, INPUT);
-  switchStop(0, 0);
-  switchStop(1, 0);
-  rtt.printf("= BRK pins=%d started=%d tim1=%d tim8=%d gates_r=%s gates_l=%s\n", pins, started ? 1 : 0,
+  switchStop(0, sw);
+  switchStop(1, sw);
+  rtt.printf("= BRK pins=%d sw=%d started=%d tim1=%d tim8=%d gates_r=%s gates_l=%s\n", pins, sw, started ? 1 : 0,
              brk1 ? 1 : 0, brk8 ? 1 : 0, gr, gl);
 }
 

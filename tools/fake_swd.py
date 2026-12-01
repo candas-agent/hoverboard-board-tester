@@ -111,25 +111,33 @@ class Firmware:
                                "gates_l": other if m == "R" else mine}
         if name == "BRK":  # datasheet mapping: PA6 = TIM8, PB12 = TIM1
             pins = int(words[0])
+            on = "100111" if int(words[1]) == 0 else "000011"   # U high or U low on, outside a break
             answers["BRK"] = {"tim1": "1" if pins & 2 else "0", "tim8": "1" if pins & 1 else "0",
-                              "gates_r": "000111" if pins & 2 else "100111",
-                              "gates_l": "000111" if pins & 1 else "100111"}
+                              "gates_r": "000111" if pins & 2 else on,
+                              "gates_l": "000111" if pins & 1 else on}
         if name == "SW":
             time.sleep(0.4)
             answers["SW"] = {"ok": "1", "duty": "950", "base_cv": "2170", "min_cv": "2165", "bif": "0"}
         if name == "DRV":
-            answers["DRV"] = {"ok": "1", "bdtr": "1C00", "cr2": "2A00"}
+            answers["DRV"] = {"ok": "1", "bdtr": "1C00", "cr2": "2A00", "gates_r": "000111", "gates_l": "000111"}
+        if name == "STOP":
+            answers["STOP"] = {"gates_r": "000111", "gates_l": "000111"}
         if name == "PAIR":  # one rotor position per pair, as on a good board
             pairs = [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)]
-            hall = [1, 3, 2, 6, 4, 5][pairs.index((int(words[1]), int(words[2])))]
-            answers["PAIR"] = {"ok": "1", "hall": str(hall), "min_cv": "2150", "bif": "0"}
+            hi, lo = int(words[1]), int(words[2])
+            hall = [1, 3, 2, 6, 4, 5][pairs.index((hi, lo))]
+            gates = list("000111")
+            gates[lo + 3] = "0"   # low side of <lo> on; <hi> read between two PWM pulses (off)
+            answers["PAIR"] = {"ok": "1", "hall": str(hall), "gates": "".join(gates), "min_cv": "2150", "bif": "0"}
         if name == "OL":
             time.sleep(1)
             sign = 1 if int(words[2]) > 0 else -1
-            answers["OL"] = {"ok": "1", "changes": "86", "steps": str(sign * 86), "jumps": "0", "invalid": "0"}
+            answers["OL"] = {"ok": "1", "changes": "86", "steps": str(sign * 86), "jumps": "0", "invalid": "0",
+                             "min_cv": "2150", "bif": "0"}
         if name == "FOC":
             time.sleep(2)
-            answers["FOC"] = {"init": "1", "ok": "1", "dir": "1", "vel_p": "420", "vel_n": "-415"}
+            answers["FOC"] = {"init": "1", "ok": "1", "dir": "1", "zero_mrad": "1234", "vel_p": "420", "vel_n": "-415",
+                              "min_cv": "2150", "bif": "0"}
         if name == "ADC":
             _adc_since_reset += 1
         if name == "HALL":

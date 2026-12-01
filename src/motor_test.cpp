@@ -55,12 +55,16 @@ static const int ABORT_DROP_CV = 300;          // PC2 drop that stops a command
 
 static float volts(int centivolts) { return centivolts / 100.0f; }
 
+// Off = MOE 0: the outputs go to their idle level, off with the #60 branch (OSSI=1; on the STM32F103 of #60 the low
+// side followed OISxN with MOE=0 even with its channel disabled). PHASE_OFF with MOE=1 is NOT trusted: on #60 it
+// braked like PHASE_ON at 0 % on these active low boards. The answers report the gate levels: the tool checks them.
 static void allOff(MotorUnderTest &mt) {
-  mt.timer->BDTR &= ~TIM_BDTR_MOE;   // outputs to their idle (off) level at once
-  mt.motor->disable();                // all phases OFF, duty 0
+  mt.timer->BDTR &= ~TIM_BDTR_MOE;
+  mt.motor->disable();                // all phases OFF, duty 0 (outputs stay at their idle level: MOE = 0)
 }
 
-// break flag cleared and outputs enabled. False if the break input is still active.
+// break flag cleared and outputs enabled, AFTER the phase states and duty cycles are set. False if the break
+// input is still active (MOE cannot be set).
 static bool arm(MotorUnderTest &mt) {
   mt.timer->SR = ~TIM_SR_BIF;
   mt.timer->BDTR |= TIM_BDTR_MOE;
@@ -74,7 +78,7 @@ static bool healthy(MotorUnderTest &mt, int baseCv, int *minCv) {
   return !(mt.timer->SR & TIM_SR_BIF) && baseCv - v <= ABORT_DROP_CV;
 }
 
-// motor ready and armed, or an error message and nullptr
+// motor ready, or an error message and nullptr
 static MotorUnderTest *start(int m) {
   if (m < 0) {
     rtt.printf("! motor R or L\n");
@@ -84,11 +88,21 @@ static MotorUnderTest *start(int m) {
     rtt.printf("! DRV %c first\n", m ? 'L' : 'R');
     return nullptr;
   }
-  if (!arm(motors[m])) {
-    rtt.printf("! break input active: outputs stay off\n");
-    return nullptr;
-  }
   return &motors[m];
+}
+
+static bool armOrStop(MotorUnderTest &mt) {
+  if (arm(mt)) return true;
+  allOff(mt);
+  rtt.printf("! break input active: outputs stay off\n");
+  return false;
+}
+
+static void printGates(const char *prefix) {
+  char gr[7], gl[7];
+  readGates(0, gr);
+  readGates(1, gl);
+  rtt.printf("%s gates_r=%s gates_l=%s\n", prefix, gr, gl);
 }
 
 void cmdDriver(int m, const int *n) {
@@ -99,6 +113,13 @@ void cmdDriver(int m, const int *n) {
   }
   if (powerMode == 1) {
     rtt.printf("! register tests already ran since start-up: reset the board first\n");
+    return;
+  }
+  // the duty cycles come from this voltage: a typo would multiply the motor voltage. PC2 reads 2.0-2.3 V below
+  // the supply (Candas1/simplefoc-work#59, boards 3946 and 6427)
+  int pc2 = vbusCentivolts();
+  if (supplyCv - pc2 > 400 || supplyCv - pc2 < -100) {
+    rtt.printf("! supply %d cV does not match PC2 %d cV (expected 1..4 V lower)\n", supplyCv, pc2);
     return;
   }
   powerMode = 2;
@@ -128,8 +149,10 @@ void cmdDriver(int m, const int *n) {
   }
   mt.driver->voltage_power_supply = volts(supplyCv);
   mt.driver->voltage_limit = volts(supplyCv);
-  rtt.printf("= DRV m=%c ok=1 bdtr=%04lX cr2=%04lX\n", m ? 'L' : 'R', (unsigned long)mt.timer->BDTR,
-             (unsigned long)mt.timer->CR2);
+  char prefix[48];
+  snprintf(prefix, sizeof(prefix), "= DRV m=%c ok=1 bdtr=%04lX cr2=%04lX", m ? 'L' : 'R',
+           (unsigned long)mt.timer->BDTR, (unsigned long)mt.timer->CR2);
+  printGates(prefix);
 }
 
 void cmdPair(int m, const int *n) {
@@ -147,14 +170,19 @@ void cmdPair(int m, const int *n) {
   int baseCv = vbusCentivolts(), minCv = baseCv;
   mt->driver->setPhaseState(state[0], state[1], state[2]);
   mt->driver->setPwm(u[0], u[1], u[2]);
+  if (!armOrStop(*mt)) return;
   bool ok = true;
   uint32_t t0 = millis();
+  while (ok && millis() - t0 < 20) ok = healthy(*mt, baseCv, &minCv);
+  // the third phase must be off (high 0, low 1): PHASE_OFF is not trusted (#60)
+  char gates[7];
+  readGates(m, gates);
   while (ok && millis() - t0 < (uint32_t)ms) ok = healthy(*mt, baseCv, &minCv);
   int hall = hallState(m);
   bool brk = mt->timer->SR & TIM_SR_BIF;
   allOff(*mt);
-  rtt.printf("= PAIR m=%c hi=%d lo=%d cv=%d ok=%d hall=%d base_cv=%d min_cv=%d bif=%d\n", m ? 'L' : 'R', hi, lo, cv,
-             ok ? 1 : 0, hall, baseCv, minCv, brk ? 1 : 0);
+  rtt.printf("= PAIR m=%c hi=%d lo=%d cv=%d ok=%d hall=%d gates=%s base_cv=%d min_cv=%d bif=%d\n", m ? 'L' : 'R', hi,
+             lo, cv, ok ? 1 : 0, hall, gates, baseCv, minCv, brk ? 1 : 0);
 }
 
 // position of each hall state along the sequence 1 3 2 6 4 5 (one direction of rotation); -1 = invalid state
@@ -174,7 +202,8 @@ void cmdOpenLoop(int m, const int *n) {
   int baseCv = vbusCentivolts(), minCv = baseCv;
   int changes = 0, steps = 0, invalid = 0, jumps = 0;
   int last = hallState(m);
-  motor->enable();
+  motor->enable();   // all phases ON at duty 0
+  if (!armOrStop(*mt)) return;
   bool ok = true;
   uint32_t t0 = millis(), lastCheck = t0;
   while (ok && millis() - t0 < (uint32_t)seconds * 1000UL) {
@@ -237,6 +266,7 @@ void cmdFoc(int m, const int *n) {
   motor->voltage_sensor_align = volts(alignCv);
   int baseCv = vbusCentivolts(), minCv = baseCv;
   motor->enable();
+  if (!armOrStop(*mt)) return;
   int init = motor->initFOC();
   bool ok = healthy(*mt, baseCv, &minCv);
   int velP = 0, velN = 0;
@@ -253,5 +283,5 @@ void cmdStop() {
   for (int m = 0; m < 2; m++) {
     if (motors[m].ready) allOff(motors[m]);
   }
-  rtt.printf("= STOP\n");
+  printGates("= STOP");
 }
