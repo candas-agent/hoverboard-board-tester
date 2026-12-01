@@ -90,8 +90,8 @@ def chip_name(ident):
     return f"{rev} {dev} {size}"
 
 
-# Flash controller (RM0008 section 3 "Flash memory", same addresses on GD32F10x FMC: checked on a GD32F103RC,
-# Candas1/simplefoc-work#59 D2)
+# Flash controller (RM0008 section 3 "Flash memory", same addresses on GD32F10x FMC). unlock() checked on a GD32F103RC
+# and an STM32F103RC (Candas1/simplefoc-work#59)
 FLASH_KEYR = 0x40022004
 FLASH_OPTKEYR = 0x40022008
 FLASH_SR = 0x4002200C       # bit 0 BSY, 2 PGERR, 4 WRPRTERR, 5 EOP
@@ -161,16 +161,19 @@ def unlock(probe_id=None):
         target = session.board.target
         if not wait_not_busy(target, 30):
             return False, "flash still busy after 30 s"
-        option = target.read32(OPTION_BYTES) & 0xFFFF
+        status = target.read32(FLASH_SR)
         target.write32(FLASH_CR, 0x80)          # LOCK
-        if option != RDP_OPEN:
-            return False, f"option byte RDP reads {option:04X} instead of {RDP_OPEN:04X}"
         target.reset_and_halt()                 # the option bytes are loaded into FLASH_OBR at reset
         obr = target.read32(FLASH_OBR)
+        # read only after the reset: an STM32F103 refuses it while still protected (a GD32F103 allows it)
+        try:
+            option = f"{target.read32(OPTION_BYTES) & 0xFFFF:04X}"
+        except Exception:
+            option = "unreadable"
         target.resume()
     if obr & 0x2:
-        return False, f"still locked after reset (OBR {obr:08X})"
-    return True, f"unlocked, flash erased (OBR {obr:08X})"
+        return False, f"still locked after reset (OBR {obr:08X}, option byte {option}, FLASH_SR {status:02X})"
+    return True, f"unlocked, flash erased (OBR {obr:08X}, option byte {option})"
 
 
 def reset(probe_id=None):
