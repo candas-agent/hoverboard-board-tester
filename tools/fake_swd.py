@@ -5,7 +5,8 @@ Simulated boards with the same functions as swd.py, to try board_test.py and the
 
 A board appears a few seconds after start, and again a few seconds after the previous one is "unplugged" (the
 end of its test). The first board is locked (to try the unlock button), the next ones are open. Every board
-passes all tests; the UID changes from board to board.
+passes all tests (stages 1 to 5); the UID changes from board to board. Unlocked boards report an STM32 (stages 4b
+to 5 refuse GD32 boards for now).
 """
 import time
 
@@ -44,7 +45,7 @@ def read_identity(probe_id=None):
     return {"cpuid": 0x412FC231, "idcode": 0x13090414, "obr": 0x03FFFFFE if _locked else 0x03FFFFFC,
             "flash_kb": None if _locked else 256, "uid": None if _locked else _uid(),
             "protection": "locked" if _locked else "open",
-            "chip": "GD32 dev 414 ? KB (fake)" if _locked else "GD32 dev 414 256 KB (fake)"}
+            "chip": "GD32 dev 414 ? KB (fake)" if _locked else "STM32F1 dev 414 256 KB (fake)"}
 
 
 def unlock(probe_id=None):
@@ -98,6 +99,37 @@ class Firmware:
                     "button": "1815" if _adc_since_reset == 0 else "0"},
             "HALL": {"seen_l": "7E", "changes_l": "20", "seen_r": "7E", "changes_r": "22"},
         }
+        words = text.split()[1:]
+        answers["?"]["v"] = "2"
+        if name == "GATE":  # only the switch under test on, at duty 1000
+            m, sw, duty = words[0], int(words[1]), int(words[2])
+            gates = list("000111")
+            if duty == 1000:
+                gates[sw] = "0" if sw >= 3 else "1"
+            mine, other = "".join(gates), "000111"
+            answers["GATE"] = {"moe": "1", "gates_r": mine if m == "R" else other,
+                               "gates_l": other if m == "R" else mine}
+        if name == "BRK":  # datasheet mapping: PA6 = TIM8, PB12 = TIM1
+            pins = int(words[0])
+            answers["BRK"] = {"tim1": "1" if pins & 2 else "0", "tim8": "1" if pins & 1 else "0",
+                              "gates_r": "000111" if pins & 2 else "100111",
+                              "gates_l": "000111" if pins & 1 else "100111"}
+        if name == "SW":
+            time.sleep(0.4)
+            answers["SW"] = {"ok": "1", "duty": "950", "base_cv": "2170", "min_cv": "2165", "bif": "0"}
+        if name == "DRV":
+            answers["DRV"] = {"ok": "1", "bdtr": "1C00", "cr2": "2A00"}
+        if name == "PAIR":  # one rotor position per pair, as on a good board
+            pairs = [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)]
+            hall = [1, 3, 2, 6, 4, 5][pairs.index((int(words[1]), int(words[2])))]
+            answers["PAIR"] = {"ok": "1", "hall": str(hall), "min_cv": "2150", "bif": "0"}
+        if name == "OL":
+            time.sleep(1)
+            sign = 1 if int(words[2]) > 0 else -1
+            answers["OL"] = {"ok": "1", "changes": "86", "steps": str(sign * 86), "jumps": "0", "invalid": "0"}
+        if name == "FOC":
+            time.sleep(2)
+            answers["FOC"] = {"init": "1", "ok": "1", "dir": "1", "vel_p": "420", "vel_n": "-415"}
         if name == "ADC":
             _adc_since_reset += 1
         if name == "HALL":

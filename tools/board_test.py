@@ -18,7 +18,7 @@ Stages (the operator is asked before each one, and can skip it):
   4c motors 24 V / 1 A, motors plugged, wheels free: 6 high/low pairs (6 distinct hall states), open loop both ways
   5 foc     24 V / 2 A: initFOC, then voltage torque control both ways
 Stages 4a and 4b write the timer registers (one MOSFET at a time), 4c and 5 use SimpleFOC (src/motor_test.cpp).
-Stages 4b to 5 are refused on GD32 for now (STM32 boards first, owner decision).
+Stages 4b to 5 run on STM32 boards only for now (GD32 later, owner decision).
 
 Safety: a locked board (read protection) is never erased from the terminal: it stops and the owner decides.
 The web page (web.py) can unlock it, only after the operator typed UNLOCK for that board.
@@ -356,9 +356,9 @@ def stage_gates(op, row, args):
 def power_on(op, args, row, supply, setup):
     """Switches the board on for a power stage, the same way as stage 3: latch released before the supply comes
     on, MCU reset over SWD while the button is held. True when the board runs and the latch holds."""
-    if "GD32" in row.get("chip", ""):
-        op.say("  stages 4b to 5 are not validated on GD32 yet: skipped (STM32 boards first)")
-        row["note"] += "stages 4b-5 skipped on GD32; "
+    if not row.get("chip", "").startswith("STM32"):
+        op.say(f"  stages 4b to 5 run on STM32 boards only for now (GD32 later): skipped ({row.get('chip')})")
+        row["note"] += "stages 4b-5 skipped: not an STM32; "
         return False
     if not op.ask_yes("  Supply OFF?"):
         return False
@@ -620,7 +620,7 @@ def test_board(op, args, history, row):
     merged.update({k: v for k, v in row.items() if v != ""})
     failed = [c for _, cols in STAGES.values() for c in cols if merged.get(c) == "FAIL"]
     done = [s for s, (_, cols) in STAGES.items() if all(merged.get(c) == "PASS" for c in cols)]
-    row["result"] = ("FAIL " + "+".join(failed)) if failed else (f"PASS up to stage {max(done)}" if done else "")
+    row["result"] = ("FAIL " + "+".join(failed)) if failed else (f"PASS up to stage {max(done, key=STAGE_IDS.index)}" if done else "")
     return row
 
 
