@@ -71,7 +71,8 @@ OL_CV = 200                 # PROVISIONAL: open loop 2 V
 OL_CRAD = 50                # 0.5 rad/s: 0.5 x 15 pole pairs / 2 pi x 6 = ~7 hall changes per second (2 rad/s: the wheel
                             # of 6427 only jerked at 1.5 V, no hall change)
 OL_SECONDS = 3
-OL_MIN_CHANGES = 10         # PROVISIONAL (~21 expected in 3 s)
+OL_MIN_CHANGES = 10         # PROVISIONAL: hall changes, and net steps, in each direction (~21 expected in 3 s;
+                            # 6427: 28 changes / 18 steps and 22 / -22: the rotor dithers on hall edges)
 FOC_SUPPLY = "24 V / 2 A"
 FOC_ALIGN_CV = 150          # PROVISIONAL: voltage_sensor_align 1.5 V (0.5 V would be lost in the dead time)
 FOC_CV = 200                # PROVISIONAL: 2 V torque voltage
@@ -542,7 +543,7 @@ def stage_motors(op, row, args):
                         break
                 good = len(runs) == 2 and all(
                     r["ok"] == "1" and int(r["invalid"]) == 0 and int(r["changes"]) >= OL_MIN_CHANGES
-                    and abs(int(r["steps"])) >= 0.8 * int(r["changes"]) for r in runs)
+                    and abs(int(r["steps"])) >= OL_MIN_CHANGES for r in runs)
                 row[f"ol_{side}"] = pass_fail(good and int(runs[0]["steps"]) * int(runs[1]["steps"]) < 0)
                 details.append(f"{motor} open loop " + " ".join(
                     f"steps/changes {r['steps']}/{r['changes']} ok={r['ok']} break={r['bif']}" for r in runs))
