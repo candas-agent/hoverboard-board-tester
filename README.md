@@ -53,6 +53,9 @@ or double-click `start-web.bat` (settings at its top, or in `start-web.local.bat
 `http://<address>:8080/`. There is no password: listen on the local network address only, never on a public
 network. At the first start, Windows may ask about the firewall: allow **private networks** only.
 
+If the ST-Link stops being detected (LED blinking, "No connected debug probes"), `usb-reset.bat` restarts its USB
+hub instead of restarting Windows (administrator prompt; the hub is `USB_HUB` in `start-web.local.bat`).
+
 Try the page without a probe: `python tools\web.py --fake` (simulated boards: the first one is locked) and open
 `http://127.0.0.1:8080/`.
 
