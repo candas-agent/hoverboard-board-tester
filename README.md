@@ -24,8 +24,9 @@ Status: **logic and power-up stages written, not tested on hardware yet**. MOSFE
 
 ## Wiring
 - ST-Link on the SWD header: SWDIO, GND, SWCLK, and 3V3 for stage 2 only.
-- Crossed cable between the two side connectors: USART2 TX (PA2) → USART3 RX (PB11), USART3 TX (PB10) → USART2 RX (PA3),
-  GND. **Do not connect pin 1** (+VSW, ~15 V).
+- Crossed cable between the two side connectors, two wires: USART2 TX (PA2) → USART3 RX (PB11), USART3 TX (PB10) →
+  USART2 RX (PA3). No GND wire: both connectors are on the same board, so their GND pins are already the same net.
+  **Do not connect pin 1** (+VSW, ~15 V).
 - Both motors (phases and hall sensors) plugged for stage 3 and later.
 
 ## Usage
