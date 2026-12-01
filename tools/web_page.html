@@ -57,7 +57,13 @@
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; font-size: 13px; width: 100%; }
   th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td.note { white-space: normal; min-width: 260px; max-width: 420px; color: var(--muted); }
+  /* one line, full text on hover (title) or after a click on the note */
+  td.note { min-width: 260px; max-width: 420px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  td.note.full { white-space: normal; }
+  tr.board { cursor: pointer; }
+  tr.older td { background: rgba(127, 127, 127, 0.08); }
+  tr.older td:not(.PASS):not(.FAIL) { color: var(--muted); }
+  td.toggle { color: var(--muted); width: 1.5em; }
   th { color: var(--muted); font-weight: 600; }
   .muted { color: var(--muted); }
 </style>
@@ -105,7 +111,7 @@
   </section>
 
   <section class="card">
-    <h2>Results (newest first)</h2>
+    <h2>Results: last session of each board (click a board for its earlier sessions)</h2>
     <div class="table-wrap"><table id="results"></table></div>
   </section>
 </main>
@@ -114,6 +120,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let since = 0, questionId = null, lastHistory = "";
+const expanded = new Set();   // boards (marks) whose earlier sessions are shown
 
 function el(tag, props = {}, text) {
   const e = document.createElement(tag);
@@ -232,27 +239,60 @@ async function history() {
     const key = JSON.stringify(h.rows);
     if (key !== lastHistory) {
       lastHistory = key;
-      const t = $("results");
-      t.replaceChildren();
-      const head = el("tr");
-      for (const c of h.columns) head.append(el("th", {}, c));
-      t.append(head);
-      for (const row of h.rows) {
-        const tr = el("tr");
-        for (const c of h.columns) {
-          const v = row[c] || "";
-          tr.append(el("td", { className: c === "note" ? "note" : (v === "PASS" || v === "FAIL" ? v : "") }, v));
-        }
-        t.append(tr);
-      }
-      if (!h.rows.length) {
-        const tr = el("tr");
-        tr.append(el("td", { className: "muted", colSpan: h.columns.length }, "No results yet."));
-        t.append(tr);
-      }
+      showResults(h);
     }
   } catch (e) { /* retried */ }
   setTimeout(history, 3000);
+}
+
+function resultRow(row, columns, toggle, className) {
+  const tr = el("tr", { className });
+  tr.append(el("td", { className: "toggle" }, toggle));
+  for (const c of columns) {
+    const v = row[c] || "";
+    if (c === "note") {
+      const td = el("td", { className: "note", title: v }, v);
+      td.onclick = e => { e.stopPropagation(); td.classList.toggle("full"); };
+      tr.append(td);
+    } else {
+      tr.append(el("td", { className: v === "PASS" || v === "FAIL" ? v : "" }, v));
+    }
+  }
+  return tr;
+}
+
+// rows come newest first: the first row of a board is its last session, the others are shown on a click
+function showResults(h) {
+  const t = $("results");
+  t.replaceChildren();
+  const head = el("tr");
+  head.append(el("th"));
+  for (const c of h.columns) head.append(el("th", {}, c));
+  t.append(head);
+  const boards = new Map();
+  for (const row of h.rows) {
+    const mark = row.mark || "?";
+    if (!boards.has(mark)) boards.set(mark, []);
+    boards.get(mark).push(row);
+  }
+  for (const [mark, rows] of boards) {
+    const open = expanded.has(mark);
+    const older = rows.length - 1;
+    const tr = resultRow(rows[0], h.columns, older ? (open ? "▾ " : "▸ ") + older : "", "board");
+    if (older) {
+      tr.onclick = () => {
+        if (open) expanded.delete(mark); else expanded.add(mark);
+        showResults(h);
+      };
+    }
+    t.append(tr);
+    if (open) for (const row of rows.slice(1)) t.append(resultRow(row, h.columns, "", "older"));
+  }
+  if (!h.rows.length) {
+    const tr = el("tr");
+    tr.append(el("td", { className: "muted", colSpan: h.columns.length + 1 }, "No results yet."));
+    t.append(tr);
+  }
 }
 
 poll();

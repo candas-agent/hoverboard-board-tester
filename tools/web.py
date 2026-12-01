@@ -27,7 +27,7 @@ import board_test  # noqa: E402
 from operator_io import WebOperator  # noqa: E402
 
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_page.html")
-HISTORY_ROWS = 30
+HISTORY_ROWS = 500       # last rows sent to the page (grouped by board there)
 HISTORY_COLUMNS = ["date", "mark", "chip", "protection", "diode", "led", "charger", "break", "uart", "vbus",
                    "button", "latch", "buzzer", "hall_l", "hall_r", "latch_off", "gates_r", "gates_l", "brk_pins",
                    "brk_off", "sw_r", "sw_l", "pair_r", "pair_l", "ol_r", "ol_l", "foc_r", "foc_l", "result", "note"]
