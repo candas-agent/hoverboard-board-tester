@@ -220,7 +220,10 @@ void cmdOpenLoop(int m, const int *n) {
   bool ok = true;
   uint32_t t0 = millis(), lastCheck = t0;
   while (ok && millis() - t0 < (uint32_t)seconds * 1000UL) {
+    // move() only computes the set point: loopFOC() applies the voltage, in open loop too (FOCMotor.cpp of the
+    // pinned branch)
     motor->move(crad / 100.0f);
+    motor->loopFOC();
     int h = hallState(m);
     if (h != last) {
       changes++;

@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swd  # noqa: E402
 from operator_io import ConsoleOperator  # noqa: E402
 
-FW_VERSION = "4"            # test firmware version expected (src/main.cpp FW_VERSION)
+FW_VERSION = "5"            # test firmware version expected (src/main.cpp FW_VERSION)
 SUPPLY = "24 V / 300 mA"    # stage 3 supply. The power button only works from ~20 V: pressed, it puts
                             # BATT x 2k/(30k+2k) on D1 + base of Q1 (EFeru schematic, connectors and supplies
                             # sheets): 0.9 V measured at 15 V (board 6427), too low; 24 V works.
