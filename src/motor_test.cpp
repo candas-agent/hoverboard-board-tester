@@ -48,8 +48,8 @@ static MotorUnderTest motors[2] = {
   {&driverL, &motorL, &hallL, TIM8, hallLA, hallLB, hallLC, false},
 };
 
-static const float PWM_DEAD_ZONE = 0.01335f;   // same as the foc-testbench sketches for this board
-static const long PWM_FREQUENCY = 16000;
+static const float TEST_DEAD_ZONE = 0.01335f;   // same as the foc-testbench sketches for this board
+static const long TEST_PWM_HZ = 16000;
 static const int MAX_TEST_CV = 300;            // PAIR / OL / FOC voltages: 3 V at most
 static const int ABORT_DROP_CV = 300;          // PC2 drop that stops a command
 
@@ -105,8 +105,8 @@ void cmdDriver(int m, const int *n) {
   MotorUnderTest &mt = motors[m];
   if (!mt.ready) {
     mt.driver->voltage_power_supply = volts(supplyCv);
-    mt.driver->pwm_frequency = PWM_FREQUENCY;
-    mt.driver->dead_zone = PWM_DEAD_ZONE;
+    mt.driver->pwm_frequency = TEST_PWM_HZ;
+    mt.driver->dead_zone = TEST_DEAD_ZONE;
     int ok = mt.driver->init();
     mt.driver->disable();   // phases OFF as soon as possible (init leaves the low sides on)
     if (!ok) {

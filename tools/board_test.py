@@ -12,7 +12,13 @@ Stages (the operator is asked before each one, and can skip it):
   2 logic   supply OFF, board powered by the ST-Link 3.3 V: flash, LED, charger input, break inputs, UART loopback
   3 power   ST-Link 3.3 V wire REMOVED, lab supply 24 V / 300 mA: idle current, button and latch, bus voltage,
             buzzer, hall sensors, switch off by the latch
-Stages 4 (MOSFETs and phase currents) and 5 (FOC) come later (power stage driven by SimpleFOC).
+  4a gates  supply OFF, ST-Link 3.3 V: each of the 12 gate driver inputs driven by the timer and read back, break
+            inputs PA6 / PB12 forced low: which timer breaks, outputs off during the break
+  4b switches  24 V / 100 mA, motors UNPLUGGED: each MOSFET alone, duty ramp stopped as soon as PC2 drops (short)
+  4c motors 24 V / 1 A, motors plugged, wheels free: 6 high/low pairs (6 distinct hall states), open loop both ways
+  5 foc     24 V / 2 A: initFOC, then voltage torque control both ways
+Stages 4a and 4b write the timer registers (one MOSFET at a time), 4c and 5 use SimpleFOC (src/motor_test.cpp).
+Stages 4b to 5 are refused on GD32 for now (STM32 boards first, owner decision).
 
 Safety: a locked board (read protection) is never erased from the terminal: it stops and the owner decides.
 The web page (web.py) can unlock it, only after the operator typed UNLOCK for that board.
@@ -23,6 +29,7 @@ import argparse
 import csv
 import datetime
 import os
+import shutil
 import sys
 import time
 
@@ -30,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swd  # noqa: E402
 from operator_io import ConsoleOperator  # noqa: E402
 
-FW_VERSION = "1"            # test firmware version expected (src/main.cpp FW_VERSION)
+FW_VERSION = "2"            # test firmware version expected (src/main.cpp FW_VERSION)
 SUPPLY = "24 V / 300 mA"    # stage 3 supply. The power button only works from ~20 V: pressed, it puts
                             # BATT x 2k/(30k+2k) on D1 + base of Q1 (EFeru schematic, connectors and supplies
                             # sheets): 0.9 V measured at 15 V (board 6427), too low; 24 V works.
@@ -45,19 +52,49 @@ VSW_ON_MIN = 0.5            # fraction of the supply voltage on PC2 when the boa
 BUTTON_ADC_MIN = 400        # ~0.32 V: pressed above, released below
 HALL_ALL_STATES = 0x7E      # bits 1..6: the 6 valid hall states seen
 
+# Stages 4a-5 (src/switch_test.cpp, src/motor_test.cpp). Thresholds marked PROVISIONAL are not verified yet: to be
+# set from the first boards (6427).
+GATES_OFF = "000111"        # gate pins U V W high, U V W low: highs 0, lows 1 (active low) = all off
+SW_SUPPLY = "24 V / 100 mA"
+SW_DROP_CV = 100            # PROVISIONAL: a PC2 drop of 1 V during a ramp = short
+SW_ORDER = [3, 4, 5, 0, 1, 2]   # low sides first: a high side test turns its low side on (bootstrap)
+SW_NAMES = ["UH", "VH", "WH", "UL", "VL", "WL"]
+MOTOR_SUPPLY = "24 V / 1 A"
+PAIRS = [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)]   # (high side phase, low side phase)
+PAIR_CV = 60                # 0.6 V: ~0.4-0.9 A (foc-testbench measurement 2026-11-19)
+PAIR_MS = 500
+OL_CV = 30                  # open loop 0.3 V
+OL_CRAD = 200               # 2 rad/s: 2 x 15 pole pairs / 2 pi x 6 = ~29 hall changes per second
+OL_SECONDS = 3
+OL_MIN_CHANGES = 40         # PROVISIONAL (~86 expected in 3 s)
+FOC_SUPPLY = "24 V / 2 A"
+FOC_ALIGN_CV = 50           # voltage_sensor_align 0.5 V
+FOC_CV = 100                # 1 V torque voltage
+FOC_SECONDS = 5
+FOC_MIN_CRAD = 100          # PROVISIONAL: 1 rad/s mean velocity, of the sign of the voltage
+
 # one row per test session; empty = not run in that session
 COLUMNS = ["date", "uid", "mark", "chip", "cpuid", "idcode", "flash_kb", "protection",
            "diode", "led", "charger", "break", "uart",
            "adc_dc_l", "adc_dc_r", "adc_vds",
            "idle_ma", "supply_v", "vbus_v", "vbus", "boot_button", "button", "latch", "buzzer",
-           "hall_l", "hall_r", "latch_off", "result", "note"]
+           "hall_l", "hall_r", "latch_off",
+           "gates_r", "gates_l", "brk_pins", "brk_off", "brk_map",
+           "sw_r", "sw_l", "sw_detail",
+           "pair_r", "pair_l", "ol_r", "ol_l", "motor_detail",
+           "foc_r", "foc_l", "foc_detail", "result", "note"]
 
 # PASS/FAIL columns of each stage, to find where to resume
 STAGES = {
-    1: ("diode", ["diode"]),
-    2: ("logic", ["led", "charger", "break", "uart"]),
-    3: ("power", ["vbus", "boot_button", "button", "latch", "buzzer", "hall_l", "hall_r", "latch_off"]),
+    "1": ("diode", ["diode"]),
+    "2": ("logic", ["led", "charger", "break", "uart"]),
+    "3": ("power", ["vbus", "boot_button", "button", "latch", "buzzer", "hall_l", "hall_r", "latch_off"]),
+    "4a": ("gates", ["gates_r", "gates_l", "brk_pins", "brk_off"]),
+    "4b": ("switches", ["sw_r", "sw_l"]),
+    "4c": ("motors", ["pair_r", "pair_l", "ol_r", "ol_l"]),
+    "5": ("foc", ["foc_r", "foc_l"]),
 }
+STAGE_IDS = list(STAGES)
 
 
 def pass_fail(ok):
@@ -77,6 +114,17 @@ def load_history(path):
 def append_row(path, row):
     new_file = not os.path.exists(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if not new_file:
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            header = next(csv.reader(f), [])
+        if header != COLUMNS:  # older file without the newer columns: rewritten once with all of them
+            shutil.copyfile(path, path + ".bak")
+            rows = load_history(path)
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=COLUMNS)
+                w.writeheader()
+                for r in rows:
+                    w.writerow({k: r.get(k, "") for k in COLUMNS})
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         if new_file:
@@ -253,6 +301,183 @@ def stage_power(op, row, args):
     return True
 
 
+def expected_gates(sw):
+    """Gate levels with only switch sw (0..5 = UH VH WH UL VL WL) on."""
+    levels = list(GATES_OFF)
+    levels[sw] = "0" if sw >= 3 else "1"
+    return "".join(levels)
+
+
+def stage_gates(op, row, args):
+    op.say("\n--- Stage 4a: gate driver inputs and break (lab supply OFF, board powered by the ST-Link 3.3 V)")
+    if not op.ask_yes("  Supply OFF and the ST-Link 3.3 V wire plugged?"):
+        return False
+    # flashed again: the test firmware may be older, and the register tests need a fresh start-up
+    op.say("  flashing the test firmware...")
+    ok, out = swd.flash(args.elf, args.probe)
+    if not ok:
+        op.say(out)
+        row["note"] += "flash failed; "
+        return False
+    with swd.Firmware(args.elf, args.probe) as fw:
+        if not check_firmware(op, fw, row):
+            return False
+        for m, motor in enumerate("RL"):
+            bad = []
+            for sw in range(6):
+                # off at duty 0, then on at duty 1000; the other motor stays off
+                for duty, expected in ((0, GATES_OFF), (1000, expected_gates(sw))):
+                    g = fw.command(f"GATE {motor} {sw} {duty}")
+                    got = (g["gates_r"], g["gates_l"])
+                    want = (expected, GATES_OFF) if m == 0 else (GATES_OFF, expected)
+                    if g["moe"] != "1" or got != want:
+                        bad.append(f"{SW_NAMES[sw]}@{duty}:{got[0]}/{got[1]}")
+            row[f"gates_{motor.lower()}"] = pass_fail(not bad)
+            if bad:
+                row["note"] += f"gates {motor} (R/L read): {' '.join(bad)}; "
+
+        # which timer each break input stops (datasheet: PB12 = TIM1_BKIN, PA6 = TIM8_BKIN; not verified)
+        timers = {}
+        for pins, name in ((1, "PA6"), (2, "PB12")):
+            b = fw.command(f"BRK {pins}")
+            hit = [t.upper() for t in ("tim1", "tim8") if b[t] == "1"]
+            timers[name] = "+".join(hit) or "none"
+        row["brk_map"] = f"PA6={timers['PA6']} PB12={timers['PB12']}"
+        row["brk_pins"] = pass_fail(sorted(timers.values()) == ["TIM1", "TIM8"])
+        both = fw.command("BRK 3")
+        row["brk_off"] = pass_fail(both["tim1"] == "1" and both["tim8"] == "1"
+                                   and both["gates_r"] == GATES_OFF and both["gates_l"] == GATES_OFF)
+        op.say(f"  break inputs: {row['brk_map']}; both low: gates R {both['gates_r']} L {both['gates_l']}")
+        if row["brk_off"] == "FAIL":
+            row["note"] += "break both: " + " ".join(f"{k}={v}" for k, v in both.items() if k != "args") + "; "
+    return True
+
+
+def power_on(op, args, row, supply, setup):
+    """Switches the board on for a power stage, the same way as stage 3: latch released before the supply comes
+    on, MCU reset over SWD while the button is held. True when the board runs and the latch holds."""
+    if "GD32" in row.get("chip", ""):
+        op.say("  stages 4b to 5 are not validated on GD32 yet: skipped (STM32 boards first)")
+        row["note"] += "stages 4b-5 skipped on GD32; "
+        return False
+    if not op.ask_yes("  Supply OFF?"):
+        return False
+    if swd.board_present(args.probe):  # MCU powered by the 3.3 V wire or the probe lines
+        with swd.Firmware(args.elf, args.probe) as fw:
+            fw.command("OFF")
+    if not op.ask_yes(f"  ST-Link 3.3 V wire REMOVED (keep GND, SWDIO, SWCLK). {setup}. Supply set to {supply} "
+                      "but still OFF. Done?"):
+        return False
+    row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
+    op.wait_ok("  Press the power button and KEEP IT PRESSED.", button="Holding it")
+    if not wait_for(lambda: swd.board_present(args.probe), 10):
+        op.say("  the MCU does not answer: no logic supply")
+        return False
+    swd.reset(args.probe)  # fresh start-up: the firmware sets the latch, the power stage is not driven
+    op.wait_ok("  Release the button.", button="Released")
+    with swd.Firmware(args.elf, args.probe) as fw:
+        if not check_firmware(op, fw, row):
+            return False
+        vsw = vsw_volts(fw.command("ADC"))
+    if vsw < VSW_ON_MIN * row["supply_v"]:
+        op.say(f"  the bus after the TIP127 is at {vsw:.2f} V: the latch does not hold the board on (stage 3)")
+        return False
+    return True
+
+
+def power_off(op, fw):
+    fw.command("STOP")
+    fw.command("OFF")
+    op.wait_ok("  Switch the supply OFF.", button="Done")
+
+
+def stage_switches(op, row, args):
+    op.say(f"\n--- Stage 4b: each MOSFET alone (lab supply {SW_SUPPLY})")
+    op.say("  A shorted MOSFET or gate driver shows as a drop of the bus voltage (PC2): the ramp stops at once.")
+    if not power_on(op, args, row, SW_SUPPLY, "Both motor PHASE wires UNPLUGGED (halls may stay)"):
+        return False
+    with swd.Firmware(args.elf, args.probe) as fw:
+        failed = None
+        for motor in "RL":
+            for sw in SW_ORDER:
+                r = fw.command(f"SW {motor} {sw} {SW_DROP_CV}", timeout=5)
+                if r["ok"] != "1":
+                    failed = (motor, sw, r)
+                    break
+            row[f"sw_{motor.lower()}"] = pass_fail(failed is None)
+            if failed:
+                break
+        if failed:
+            motor, sw, r = failed
+            row["sw_detail"] = (f"{motor} {SW_NAMES[sw]} duty {r['duty']}/1000 PC2 {int(r['base_cv']) / 100:.2f} -> "
+                                f"{int(r['min_cv']) / 100:.2f} V break {r['bif']}")
+            op.say(f"  FAIL: {row['sw_detail']}. Stopped: no other MOSFET switched on.")
+        else:
+            row["sw_detail"] = "12 switches, no drop"
+        power_off(op, fw)
+    return True
+
+
+def stage_motors(op, row, args):
+    op.say(f"\n--- Stage 4c: motors (lab supply {MOTOR_SUPPLY})")
+    if not power_on(op, args, row, MOTOR_SUPPLY, "Both motors plugged (phases and halls), wheels FREE to turn"):
+        return False
+    supply_cv = int(row["supply_v"] * 100)
+    details = []
+    with swd.Firmware(args.elf, args.probe) as fw:
+        for motor in "RL":
+            side = motor.lower()
+            if fw.command(f"DRV {motor} {supply_cv}", timeout=5)["ok"] != "1":
+                row[f"pair_{side}"] = row[f"ol_{side}"] = "FAIL"
+                details.append(f"{motor} driver init failed")
+                continue
+            # each pair aligns the rotor on its own position: 6 distinct hall states when every MOSFET conducts
+            halls, ok = [], True
+            for hi, lo in PAIRS:
+                r = fw.command(f"PAIR {motor} {hi} {lo} {PAIR_CV} {PAIR_MS}", timeout=3)
+                halls.append(int(r["hall"]))
+                ok = ok and r["ok"] == "1"
+            row[f"pair_{side}"] = pass_fail(ok and sorted(halls) == [1, 2, 3, 4, 5, 6])
+            # open loop both ways: hall changes in sequence, opposite directions
+            runs = [fw.command(f"OL {motor} {OL_CV} {sign * OL_CRAD} {OL_SECONDS}", timeout=OL_SECONDS + 3)
+                    for sign in (1, -1)]
+            good = all(r["ok"] == "1" and int(r["invalid"]) == 0 and int(r["changes"]) >= OL_MIN_CHANGES
+                       and abs(int(r["steps"])) >= 0.8 * int(r["changes"]) for r in runs)
+            opposite = int(runs[0]["steps"]) * int(runs[1]["steps"]) < 0
+            row[f"ol_{side}"] = pass_fail(good and opposite)
+            details.append(f"{motor} halls {','.join(map(str, halls))} open loop steps/changes "
+                           f"{runs[0]['steps']}/{runs[0]['changes']} {runs[1]['steps']}/{runs[1]['changes']}")
+            op.say(f"  motor {motor}: pairs {row[f'pair_{side}']}, open loop {row[f'ol_{side}']} ({details[-1]})")
+        row["motor_detail"] = "; ".join(details)
+        power_off(op, fw)
+    return True
+
+
+def stage_foc(op, row, args):
+    op.say(f"\n--- Stage 5: FOC (lab supply {FOC_SUPPLY})")
+    if not power_on(op, args, row, FOC_SUPPLY, "Both motors plugged (phases and halls), wheels FREE to turn"):
+        return False
+    supply_cv = int(row["supply_v"] * 100)
+    details = []
+    with swd.Firmware(args.elf, args.probe) as fw:
+        for motor in "RL":
+            side = motor.lower()
+            if fw.command(f"DRV {motor} {supply_cv}", timeout=5)["ok"] != "1":
+                row[f"foc_{side}"] = "FAIL"
+                details.append(f"{motor} driver init failed")
+                continue
+            r = fw.command(f"FOC {motor} {FOC_ALIGN_CV} {FOC_CV} {FOC_SECONDS}", timeout=2 * FOC_SECONDS + 15)
+            vel_p, vel_n = int(r["vel_p"]), int(r["vel_n"])
+            row[f"foc_{side}"] = pass_fail(r["init"] == "1" and r["ok"] == "1"
+                                           and vel_p >= FOC_MIN_CRAD and vel_n <= -FOC_MIN_CRAD)
+            details.append(f"{motor} init {r['init']} dir {r['dir']} velocity {vel_p / 100:.1f} / {vel_n / 100:.1f} "
+                           "rad/s")
+            op.say(f"  motor {motor}: FOC {row[f'foc_{side}']} ({details[-1]})")
+        row["foc_detail"] = "; ".join(details)
+        power_off(op, fw)
+    return True
+
+
 def vsw_volts(adc):
     return int(adc["vbus_cv"]) / 100.0
 
@@ -369,16 +594,16 @@ def test_board(op, args, history, row):
         op.say(f"  NEW board: write '{row['mark']}' on it with a pen")
 
     start = first_stage_to_run(status)
+    choices = ", ".join(f"{s} {name}" for s, (name, _) in STAGES.items())
     while True:
-        try:
-            start = int(op.ask("  Start at stage (1 diode, 2 logic, 3 power, 0 skip)?", str(start or 0)))
-            if 0 <= start <= 3:
-                break
-        except ValueError:
-            pass
-        op.say("  0, 1, 2 or 3 please")
-    stages = {1: stage_diode, 2: stage_logic, 3: stage_power}
-    for stage in range(start, 4) if start else []:
+        start = op.ask(f"  Start at stage ({choices}, 0 skip)?", start or "0").strip().lower()
+        if start == "0" or start in STAGES:
+            break
+        op.say(f"  one of {', '.join(STAGE_IDS)} or 0 please")
+    stages = {"1": stage_diode, "2": stage_logic, "3": stage_power, "4a": stage_gates, "4b": stage_switches,
+              "4c": stage_motors, "5": stage_foc}
+    for i in range(STAGE_IDS.index(start), len(STAGE_IDS)) if start != "0" else []:
+        stage = STAGE_IDS[i]
         result = stages[stage](op, row, args)
         if result is False:
             op.say(f"  stage {stage} stopped")
@@ -387,7 +612,8 @@ def test_board(op, args, history, row):
         if failed:
             op.say(f"  stage {stage} FAILED: {', '.join(failed)}")
             break
-        if stage < 3 and not op.ask_yes(f"  Stage {stage} passed. Continue with stage {stage + 1}?"):
+        if i + 1 < len(STAGE_IDS) and not op.ask_yes(
+                f"  Stage {stage} passed. Continue with stage {STAGE_IDS[i + 1]}?"):
             break
 
     merged = dict(status)
