@@ -15,7 +15,9 @@
  *   FOC <R|L> <align cV> <cV> <s>  initFOC() with voltage_sensor_align = <align cV>, then voltage torque control at
  *                                  +<cV> then -<cV>, <s> seconds each: mean shaft velocity of each direction
  *   STOP                           all outputs off (both motors)
- * Every command stops (outputs off) when the break fires or PC2 drops more than ABORT_DROP_CV.
+ * Every command stops (outputs off) when the break fires. PC2 is only recorded (min_cv): with motor current it
+ * reads several volts low while the lab supply does not move (6427, 4c 2026-12-01: 23.5 -> 20.2 V on a 1.5 V pair;
+ * ground shift under the divider, probably). Protection: the hardware break and the supply current limit.
  */
 #include <SimpleFOC.h>
 #include "tester.h"
@@ -51,7 +53,6 @@ static MotorUnderTest motors[2] = {
 static const float TEST_DEAD_ZONE = 0.01335f;   // same as the foc-testbench sketches for this board
 static const long TEST_PWM_HZ = 16000;
 static const int MAX_TEST_CV = 300;            // PAIR / OL / FOC voltages: 3 V at most
-static const int ABORT_DROP_CV = 300;          // PC2 drop that stops a command
 
 static float volts(int centivolts) { return centivolts / 100.0f; }
 
@@ -70,23 +71,11 @@ static bool arm(MotorUnderTest &mt) {
   return enableMainOutput(mt.timer);
 }
 
-// A single low PC2 reading does not stop a command: on 6427 (4c, 2026-12-01) the 1.5 V pairs stopped at once
-// while the lab supply showed no drop (reading taken during a current pulse, probably). The drop must last
-// ABORT_LOW_MS; the hardware break stays the protection against a short.
-static const uint32_t ABORT_LOW_MS = 2;
-static uint32_t lowSince;   // millis() + 1 when PC2 went low, 0 while it is not
-
-// true while nothing went wrong: no break, PC2 not more than ABORT_DROP_CV below baseCv for ABORT_LOW_MS
-static bool healthy(MotorUnderTest &mt, int baseCv, int *minCv) {
+// true while the break has not fired; records the lowest PC2 reading (see the header: PC2 does not stop a command)
+static bool healthy(MotorUnderTest &mt, int *minCv) {
   int v = vbusCentivolts();
   if (v < *minCv) *minCv = v;
-  if (mt.timer->SR & TIM_SR_BIF) return false;
-  if (baseCv - v <= ABORT_DROP_CV) {
-    lowSince = 0;
-    return true;
-  }
-  if (lowSince == 0) lowSince = millis() + 1;
-  return millis() + 1 - lowSince < ABORT_LOW_MS;
+  return !(mt.timer->SR & TIM_SR_BIF);
 }
 
 // motor ready, or an error message and nullptr
@@ -99,7 +88,6 @@ static MotorUnderTest *start(int m) {
     rtt.printf("! DRV %c first\n", m ? 'L' : 'R');
     return nullptr;
   }
-  lowSince = 0;
   return &motors[m];
 }
 
@@ -187,11 +175,11 @@ void cmdPair(int m, const int *n) {
   if (!armOrStop(*mt)) return;
   bool ok = true;
   uint32_t t0 = millis();
-  while (ok && millis() - t0 < 20) ok = healthy(*mt, baseCv, &minCv);
+  while (ok && millis() - t0 < 20) ok = healthy(*mt, &minCv);
   // the third phase must read off (high 0, low 1)
   char gates[7];
   readGates(m, gates);
-  while (ok && millis() - t0 < (uint32_t)ms) ok = healthy(*mt, baseCv, &minCv);
+  while (ok && millis() - t0 < (uint32_t)ms) ok = healthy(*mt, &minCv);
   int hall = hallState(m);
   bool brk = mt->timer->SR & TIM_SR_BIF;
   allOff(*mt);
@@ -236,7 +224,7 @@ void cmdOpenLoop(int m, const int *n) {
     }
     if (millis() != lastCheck) {   // PC2 once per millisecond: the ADC read is slow
       lastCheck = millis();
-      ok = healthy(*mt, baseCv, &minCv);
+      ok = healthy(*mt, &minCv);
     }
   }
   bool brk = mt->timer->SR & TIM_SR_BIF;
@@ -246,7 +234,7 @@ void cmdOpenLoop(int m, const int *n) {
 }
 
 // voltage torque control at u volts for ms milliseconds: mean shaft velocity in centiradians per second
-static bool spin(MotorUnderTest &mt, float u, uint32_t ms, int baseCv, int *minCv, int *velocityCrad) {
+static bool spin(MotorUnderTest &mt, float u, uint32_t ms, int *minCv, int *velocityCrad) {
   BLDCMotor *motor = mt.motor;
   motor->loopFOC();
   motor->move(u);
@@ -258,7 +246,7 @@ static bool spin(MotorUnderTest &mt, float u, uint32_t ms, int baseCv, int *minC
     motor->move(u);
     if (millis() != lastCheck) {
       lastCheck = millis();
-      ok = healthy(mt, baseCv, minCv);
+      ok = healthy(mt, minCv);
     }
   }
   *velocityCrad = (int)((motor->shaft_angle - angle0) * 100000.0f / ms);
@@ -282,10 +270,10 @@ void cmdFoc(int m, const int *n) {
   motor->enable();
   if (!armOrStop(*mt)) return;
   int init = motor->initFOC();
-  bool ok = healthy(*mt, baseCv, &minCv);
+  bool ok = healthy(*mt, &minCv);
   int velP = 0, velN = 0;
-  if (init && ok) ok = spin(*mt, volts(cv), seconds * 1000UL, baseCv, &minCv, &velP);
-  if (init && ok) ok = spin(*mt, -volts(cv), seconds * 1000UL, baseCv, &minCv, &velN);
+  if (init && ok) ok = spin(*mt, volts(cv), seconds * 1000UL, &minCv, &velP);
+  if (init && ok) ok = spin(*mt, -volts(cv), seconds * 1000UL, &minCv, &velN);
   bool brk = mt->timer->SR & TIM_SR_BIF;
   allOff(*mt);
   rtt.printf("= FOC m=%c init=%d ok=%d dir=%d zero_mrad=%d vel_p=%d vel_n=%d min_cv=%d bif=%d\n", m ? 'L' : 'R', init,

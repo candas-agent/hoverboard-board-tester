@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swd  # noqa: E402
 from operator_io import ConsoleOperator  # noqa: E402
 
-FW_VERSION = "3"            # test firmware version expected (src/main.cpp FW_VERSION)
+FW_VERSION = "4"            # test firmware version expected (src/main.cpp FW_VERSION)
 SUPPLY = "24 V / 300 mA"    # stage 3 supply. The power button only works from ~20 V: pressed, it puts
                             # BATT x 2k/(30k+2k) on D1 + base of Q1 (EFeru schematic, connectors and supplies
                             # sheets): 0.9 V measured at 15 V (board 6427), too low; 24 V works.
@@ -56,7 +56,7 @@ HALL_ALL_STATES = 0x7E      # bits 1..6: the 6 valid hall states seen
 # set from the first boards (6427).
 GATES_OFF = "000111"        # gate pins U V W high, U V W low: highs 0, lows 1 (active low) = all off
 SW_SUPPLY = "24 V / 100 mA"
-SW_DROP_CV = 100            # PROVISIONAL: a PC2 drop of 1 V during a ramp = short
+SW_DROP_CV = 150            # PROVISIONAL: PC2 drop of 1.5 V during a ramp = short (6427: up to 0.58 V without short)
 SW_ORDER = [3, 4, 5, 0, 1, 2]   # low sides first: a high side test turns its low side on (bootstrap)
 SW_NAMES = ["UH", "VH", "WH", "UL", "VL", "WL"]
 MOTOR_SUPPLY = "24 V / 1 A"
