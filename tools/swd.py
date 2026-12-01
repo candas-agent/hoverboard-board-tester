@@ -90,6 +90,89 @@ def chip_name(ident):
     return f"{rev} {dev} {size}"
 
 
+# Flash controller (RM0008 section 3 "Flash memory", same addresses on GD32F10x FMC: checked on a GD32F103RC,
+# Candas1/simplefoc-work#59 D2)
+FLASH_KEYR = 0x40022004
+FLASH_OPTKEYR = 0x40022008
+FLASH_SR = 0x4002200C       # bit 0 BSY, 2 PGERR, 4 WRPRTERR, 5 EOP
+FLASH_CR = 0x40022010       # bit 4 OPTPG, 5 OPTER, 6 STRT, 7 LOCK, 9 OPTWRE
+OPTION_BYTES = 0x1FFFF800   # RDP (low byte) and its complement nRDP (high byte)
+KEY1, KEY2 = 0x45670123, 0xCDEF89AB
+RDP_OPEN = 0x5AA5           # RDP = 0xA5 with its complement: read protection off
+
+
+def unlock(probe_id=None):
+    """Removes the read protection of a locked board. The chip then ERASES ITS WHOLE FLASH (original firmware
+    lost). Only called after the operator typed UNLOCK for this board. Returns (ok, message).
+
+    Sequence of RM0008 (option byte erase, then program RDP = 0xA5), as tested on a GD32F103RC. Writing the RDP
+    half-word ends in a "DP wait" error from the ST-Link (the bus is busy while the chip erases its flash), but
+    the value is written: so the result is checked by reading the option byte back in a new session.
+    """
+    from pyocd.core.helpers import ConnectHelper
+
+    def connect(mode):
+        session = ConnectHelper.session_with_chosen_probe(
+            unique_id=probe_id, connect_mode=mode, target_override="cortex_m", blocking=False, frequency=1_000_000)
+        if session is None:
+            raise RuntimeError("no debug probe found")
+        return session
+
+    def wait_not_busy(target, seconds):
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            try:
+                if not target.read32(FLASH_SR) & 0x1:
+                    return True
+            except Exception:
+                pass  # "DP wait": the bus is stalled while the flash is busy
+            time.sleep(0.01)
+        return False
+
+    session = connect("halt")
+    try:
+        session.open()
+        target = session.board.target
+        target.write32(FLASH_KEYR, KEY1)
+        target.write32(FLASH_KEYR, KEY2)
+        target.write32(FLASH_OPTKEYR, KEY1)
+        target.write32(FLASH_OPTKEYR, KEY2)
+        if not target.read32(FLASH_CR) & 0x200:
+            return False, "option bytes could not be unlocked (OPTWRE stays 0): nothing erased"
+        # OPTWRE (0x200) is kept in every write: writing 0 to it locks the option bytes again
+        target.write32(FLASH_CR, 0x220)         # OPTER
+        target.write32(FLASH_CR, 0x260)         # OPTER + STRT
+        if not wait_not_busy(target, 5):
+            return False, "option byte erase does not finish"
+        target.write32(FLASH_SR, 0x34)          # clear EOP / error flags
+        target.write32(FLASH_CR, 0x210)         # OPTPG
+        try:
+            target.write16(OPTION_BYTES, 0xA5)  # RDP, the complement is written by the chip
+        except Exception:
+            pass  # "DP wait": checked below
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    session = connect("attach")
+    with session:
+        target = session.board.target
+        if not wait_not_busy(target, 30):
+            return False, "flash still busy after 30 s"
+        option = target.read32(OPTION_BYTES) & 0xFFFF
+        target.write32(FLASH_CR, 0x80)          # LOCK
+        if option != RDP_OPEN:
+            return False, f"option byte RDP reads {option:04X} instead of {RDP_OPEN:04X}"
+        target.reset_and_halt()                 # the option bytes are loaded into FLASH_OBR at reset
+        obr = target.read32(FLASH_OBR)
+        target.resume()
+    if obr & 0x2:
+        return False, f"still locked after reset (OBR {obr:08X})"
+    return True, f"unlocked, flash erased (OBR {obr:08X})"
+
+
 def flash(elf_path, probe_id=None):
     """Programs the ELF and resets the board (pyOCD command line). Returns (ok, last output lines)."""
     cmd = [sys.executable, "-m", "pyocd", "flash", "-t", FLASH_TARGET, "--format", "elf", elf_path]

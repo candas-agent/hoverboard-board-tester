@@ -14,7 +14,10 @@ Stages (the operator is asked before each one, and can skip it):
             buzzer, hall sensors, switch off by the latch
 Stages 4 (MOSFETs and phase currents) and 5 (FOC) come later (power stage driven by SimpleFOC).
 
-Safety: a locked board (read protection) is never erased by this tool: it stops and the owner decides.
+Safety: a locked board (read protection) is never erased from the terminal: it stops and the owner decides.
+The web page (web.py) can unlock it, only after the operator typed UNLOCK for that board.
+
+The questions go through an Operator (operator_io.py): the terminal here, or the web page with web.py.
 """
 import argparse
 import csv
@@ -25,6 +28,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swd  # noqa: E402
+from operator_io import ConsoleOperator  # noqa: E402
 
 FW_VERSION = "1"            # test firmware version expected (src/main.cpp FW_VERSION)
 VBUS_TOLERANCE = 0.05       # bus voltage read by the board vs supply voltage entered
@@ -45,26 +49,6 @@ STAGES = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Operator questions
-
-def ask(question, default=""):
-    answer = input(f"{question} " + (f"[{default}] " if default else "")).strip()
-    return answer or default
-
-
-def ask_yes(question, default="y"):
-    return ask(question + " (y/n)", default).lower().startswith("y")
-
-
-def ask_float(question):
-    while True:
-        try:
-            return float(ask(question).replace(",", "."))
-        except ValueError:
-            print("  a number please")
-
-
 def pass_fail(ok):
     return "PASS" if ok else "FAIL"
 
@@ -75,14 +59,14 @@ def pass_fail(ok):
 def load_history(path):
     if not os.path.exists(path):
         return []
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
         return list(csv.DictReader(f))
 
 
 def append_row(path, row):
     new_file = not os.path.exists(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "a", newline="") as f:
+    with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         if new_file:
             w.writeheader()
@@ -128,34 +112,34 @@ def first_stage_to_run(status):
 # ---------------------------------------------------------------------------
 # Stages
 
-def stage_diode(row):
+def stage_diode(op, row, args):
     # the board is on the ST-Link 3.3 V (needed to identify it): it does not reach the power stage
-    print("\n--- Stage 1: diode test (lab supply DISCONNECTED; the ST-Link can stay plugged)")
-    print("  Multimeter in diode mode, on each of the 6 phases (3 per motor):")
-    print("  phase -> GND, VBAT -> phase, VBAT -> GND: ~0.4-0.6 V expected one way, open the other way.")
-    print("  A reading near 0 V is a short (MOSFET, gate driver or capacitor).")
-    row["diode"] = pass_fail(ask_yes("  All readings correct?"))
+    op.say("\n--- Stage 1: diode test (lab supply DISCONNECTED; the ST-Link can stay plugged)")
+    op.say("  Multimeter in diode mode, on each of the 6 phases (3 per motor):")
+    op.say("  phase -> GND, VBAT -> phase, VBAT -> GND: ~0.4-0.6 V expected one way, open the other way.")
+    op.say("  A reading near 0 V is a short (MOSFET, gate driver or capacitor).")
+    row["diode"] = pass_fail(op.ask_yes("  All readings correct?"))
     if row["diode"] == "FAIL":
-        row["note"] += ask("  Which phase / reading?") + "; "
+        row["note"] += op.ask("  Which phase / reading?") + "; "
 
 
-def stage_logic(row, args):
-    print("\n--- Stage 2: logic (lab supply OFF, board powered by the ST-Link 3.3 V)")
-    if not ask_yes("  Supply off and crossed UART cable plugged (without pin 1)?"):
+def stage_logic(op, row, args):
+    op.say("\n--- Stage 2: logic (lab supply OFF, board powered by the ST-Link 3.3 V)")
+    if not op.ask_yes("  Supply off and crossed UART cable plugged (without pin 1)?"):
         return False
-    print("  flashing the test firmware...")
+    op.say("  flashing the test firmware...")
     ok, out = swd.flash(args.elf, args.probe)
     if not ok:
-        print(out)
+        op.say(out)
         row["note"] += "flash failed; "
         return False
     with swd.Firmware(args.elf, args.probe) as fw:
-        if not check_firmware(fw, row):
+        if not check_firmware(op, fw, row):
             return False
         fw.command("LED 1")
-        led_on = ask_yes("  Is the LED on?")
+        led_on = op.ask_yes("  Is the LED on?")
         fw.command("LED 0")
-        led_off = ask_yes("  Is the LED off now?")
+        led_off = op.ask_yes("  Is the LED off now?")
         row["led"] = pass_fail(led_on and led_off)
 
         inputs = fw.command("IN")
@@ -176,29 +160,29 @@ def stage_logic(row, args):
     return True
 
 
-def stage_power(row, args):
-    print("\n--- Stage 3: power (lab supply 15 V, current limit 100 mA)")
-    print("  REMOVE the ST-Link 3.3 V wire (keep GND, SWDIO, SWCLK), motors plugged.")
-    if not ask_yes("  Done, supply set to 15 V / 100 mA but still OFF?"):
+def stage_power(op, row, args):
+    op.say("\n--- Stage 3: power (lab supply 15 V, current limit 100 mA)")
+    op.say("  REMOVE the ST-Link 3.3 V wire (keep GND, SWDIO, SWCLK), motors plugged.")
+    if not op.ask_yes("  Done, supply set to 15 V / 100 mA but still OFF?"):
         return False
-    row["supply_v"] = ask_float("  Switch the supply ON. Supply voltage [V]:")
-    row["idle_ma"] = ask_float("  Current on the supply display, button NOT pressed [mA]:")
+    row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
+    row["idle_ma"] = op.ask_float("  Current on the supply display, button NOT pressed [mA]:")
     if row["idle_ma"] > 20:
-        print("  WARNING: current flows while the board is off (leak or short on the power stage)")
+        op.say("  WARNING: current flows while the board is off (leak or short on the power stage)")
         row["note"] += f"idle {row['idle_ma']} mA; "
 
-    print("  Press the power button and KEEP IT PRESSED...")
+    op.say("  Press the power button and KEEP IT PRESSED...")
     if not wait_for(lambda: swd.board_present(args.probe), 30):
-        print("  the MCU does not answer: no logic supply (button, TIP127, regulators?)")
+        op.say("  the MCU does not answer: no logic supply (button, TIP127, regulators?)")
         row["boot_button"] = "FAIL"
         return False
     with swd.Firmware(args.elf, args.probe) as fw:
-        ident = check_firmware(fw, row)
+        ident = check_firmware(op, fw, row)
         if not ident:
             return False
         row["boot_button"] = pass_fail(ident.get("boot_button") == "1")
         held = fw.command("IN")["button"] == "1"
-        input("  Release the button, then press Enter...")
+        op.wait_ok("  Release the button.")
         try:
             released = fw.command("IN")["button"] == "0"
         except Exception:
@@ -211,12 +195,12 @@ def stage_power(row, args):
         adc = record_adc(fw, row)
         row["vbus_v"] = int(adc["vbus_cv"]) / 100.0
         row["vbus"] = pass_fail(abs(row["vbus_v"] - row["supply_v"]) <= VBUS_TOLERANCE * row["supply_v"])
-        print(f"  bus voltage read by the board: {row['vbus_v']:.2f} V (supply {row['supply_v']} V)")
+        op.say(f"  bus voltage read by the board: {row['vbus_v']:.2f} V (supply {row['supply_v']} V)")
 
         fw.command("BUZ 500 2000", timeout=3)
-        row["buzzer"] = pass_fail(ask_yes("  Did you hear the buzzer?"))
+        row["buzzer"] = pass_fail(op.ask_yes("  Did you hear the buzzer?"))
 
-        print("  Turn BOTH wheels by hand, slowly, for 15 seconds...")
+        op.say("  Turn BOTH wheels by hand, slowly, for 15 seconds...")
         hall = fw.command("HALL 15", timeout=20)
         for side in ("l", "r"):
             seen, changes = int(hall[f"seen_{side}"], 16), int(hall[f"changes_{side}"])
@@ -228,22 +212,22 @@ def stage_power(row, args):
     # the latch released: the logic supply goes off. The MCU may still answer on SWD, back-powered through the
     # SWDIO / SWCLK lines, so the operator checks the supply current.
     time.sleep(1)
-    row["latch_off"] = pass_fail(ask_yes("  Board switched off (supply current back to the idle value)?"))
+    row["latch_off"] = pass_fail(op.ask_yes("  Board switched off (supply current back to the idle value)?"))
     if row["latch_off"] == "PASS" and swd.board_present(args.probe):
         row["note"] += "MCU still answers on SWD after switch-off (back-powered by the probe?); "
-    print("  Switch the supply OFF.")
+    op.say("  Switch the supply OFF.")
     return True
 
 
-def check_firmware(fw, row):
+def check_firmware(op, fw, row):
     """Checks that the test firmware runs on the board identified by SWD. Returns its "?" answer, or None."""
     ident = fw.command("?")
     if ident.get("fw") != "boardtest" or ident.get("v") != FW_VERSION:
-        print(f"  unexpected firmware: {ident}")
+        op.say(f"  unexpected firmware: {ident}")
         row["note"] += "wrong firmware; "
         return None
     if row["uid"] and ident.get("uid") != row["uid"]:
-        print(f"  UID read by the firmware {ident.get('uid')} differs from SWD {row['uid']}")
+        op.say(f"  UID read by the firmware {ident.get('uid')} differs from SWD {row['uid']}")
         row["note"] += "uid mismatch; "
         return None
     return ident
@@ -267,7 +251,7 @@ def wait_for(condition, seconds):
 
 # ---------------------------------------------------------------------------
 
-def test_board(args, history, row):
+def identify(args, history, row):
     ident = swd.read_identity(args.probe)
     uid = ident["uid"]
     row.update({"uid": uid or "",
@@ -276,39 +260,91 @@ def test_board(args, history, row):
                 "idcode": f"{ident['idcode']:08X}" if ident["idcode"] is not None else "",
                 "flash_kb": ident["flash_kb"] if ident["flash_kb"] is not None else ""})
     row["mark"] = make_mark(history, uid)
-    print(f"\n=== Board {row['mark']}  uid {uid or 'unreadable'}  {ident['chip']}  protection {ident['protection']}")
+    return ident
 
+
+def unlock(op, args, history, row):
+    """Erases a locked board after the operator typed UNLOCK (web page only). True if it is now open."""
+    if not op.ask_unlock(row["mark"]):
+        op.say("  not unlocked. Nothing done.")
+        return False
+    op.say("  unlocking: option bytes erase, then the chip erases its whole flash...")
+    ok, message = swd.unlock(args.probe)
+    op.say(f"  {message}")
+    if not ok:
+        row["note"] += f"unlock failed: {message}; "
+        return False
+    locked_mark = row["mark"]
+    ident = identify(args, history, row)
     if ident["protection"] != "open":
-        print("  LOCKED board (read protection), probably the original firmware.")
-        print("  Unlocking erases that firmware: the owner decides, board by board. Nothing done.")
-        row["result"] = "locked"
-        return row
+        row["note"] += "still locked after unlock; "
+        return False
+    row["note"] += f"unlocked (was {locked_mark}); "
+    return True
 
-    status = board_status(history, uid)
+
+def show_board(op, row, status):
+    op.board({k: row.get(k, "") for k in ("mark", "uid", "chip", "protection", "flash_kb")}
+             | {"history": {c: status[c] for _, cols in STAGES.values() for c in cols if c in status},
+                "last_date": status.get("date", ""), "last_note": status.get("note", "")})
+
+
+def test_board(op, args, history, row):
+    ident = identify(args, history, row)
+    op.say(f"\n=== Board {row['mark']}  uid {row['uid'] or 'unreadable'}  {ident['chip']}  "
+           f"protection {ident['protection']}")
+    show_board(op, row, {})
+
+    if ident["protection"] == "unknown":
+        # never offer to erase a board whose protection could not be read (bad contact, half-powered board)
+        op.say("  protection state unreadable (FLASH_OBR): check the SWD wires and plug the board again.")
+        row["result"] = "error: protection unreadable"
+        return row
+    if ident["protection"] != "open":
+        op.say("  LOCKED board (read protection), probably the original firmware.")
+        if not op.can_unlock:
+            op.say("  Unlocking erases that firmware: the owner decides, board by board. Nothing done.")
+            op.say("  (the web page, web.py, can unlock it after a typed confirmation)")
+            row["result"] = "locked"
+            return row
+        if not unlock(op, args, history, row):
+            row["result"] = "locked"
+            return row
+        op.say(f"=== Board {row['mark']}  uid {row['uid']}  {row['chip']}  protection {row['protection']}")
+
+    status = board_status(history, row["uid"])
+    show_board(op, row, status)
     if status:
-        print(f"  known board, last session {status['date']}: "
-              + ", ".join(f"{c}={status[c]}" for _, cols in STAGES.values() for c in cols if c in status))
+        op.say(f"  known board, last session {status['date']}: "
+               + ", ".join(f"{c}={status[c]}" for _, cols in STAGES.values() for c in cols if c in status))
         if status.get("note"):
-            print(f"  notes: {status['note']}")
-        repair = ask("  Repair done since then (empty if none)?")
+            op.say(f"  notes: {status['note']}")
+        repair = op.ask("  Repair done since then (empty if none)?")
         if repair:
             row["note"] += f"repair: {repair}; "
     else:
-        print(f"  NEW board: write '{row['mark']}' on it with a pen")
+        op.say(f"  NEW board: write '{row['mark']}' on it with a pen")
 
     start = first_stage_to_run(status)
-    start = int(ask("  Start at stage (1 diode, 2 logic, 3 power, 0 skip)?", str(start or 0)))
+    while True:
+        try:
+            start = int(op.ask("  Start at stage (1 diode, 2 logic, 3 power, 0 skip)?", str(start or 0)))
+            if 0 <= start <= 3:
+                break
+        except ValueError:
+            pass
+        op.say("  0, 1, 2 or 3 please")
     stages = {1: stage_diode, 2: stage_logic, 3: stage_power}
     for stage in range(start, 4) if start else []:
-        result = stages[stage](row) if stage == 1 else stages[stage](row, args)
+        result = stages[stage](op, row, args)
         if result is False:
-            print(f"  stage {stage} stopped")
+            op.say(f"  stage {stage} stopped")
             break
         failed = [c for c in STAGES[stage][1] if row.get(c) == "FAIL"]
         if failed:
-            print(f"  stage {stage} FAILED: {', '.join(failed)}")
+            op.say(f"  stage {stage} FAILED: {', '.join(failed)}")
             break
-        if stage < 3 and not ask_yes(f"  Stage {stage} passed. Continue with stage {stage + 1}?"):
+        if stage < 3 and not op.ask_yes(f"  Stage {stage} passed. Continue with stage {stage + 1}?"):
             break
 
     merged = dict(status)
@@ -319,28 +355,57 @@ def test_board(args, history, row):
     return row
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--elf", required=True, help="test firmware (cloud build of env boardtest_f103)")
-    p.add_argument("--csv", default="C:/Dev/notes/board-tests.csv", help="results file (kept out of git)")
-    p.add_argument("--probe", help="ST-Link serial number, if several are plugged")
-    args = p.parse_args()
-    swd.rtt_symbol(args.elf)  # fails early on a wrong ELF
-
+def run(op, args):
+    """Main loop: waits for a board, tests it, saves the row, waits until it is unplugged. Never returns."""
     while True:
-        print("\nWaiting for a board on the ST-Link (Ctrl+C to quit)...")
+        op.board(None)
+        op.status("Waiting for a board on the ST-Link...")
         wait_for(lambda: swd.board_present(args.probe), float("inf"))
+        op.status("Testing a board")
         history = load_history(args.csv)
         row = {"date": datetime.datetime.now().isoformat(timespec="seconds"), "note": ""}
         try:
-            test_board(args, history, row)
+            test_board(op, args, history, row)
         except Exception as e:  # keep what was measured before the error
-            print(f"  ERROR: {e}")
+            op.say(f"  ERROR: {e}")
             row["result"] = f"error: {e}"
         append_row(args.csv, row)
-        print(f"  result: {row.get('result')}  (saved to {args.csv})")
-        print("Unplug the board.")
+        op.say(f"  result: {row.get('result')}  (saved to {args.csv})")
+        op.status(f"Board {row.get('mark', '?')}: {row.get('result')}. Unplug the board.")
+        if hasattr(swd, "unplug"):  # simulated boards (--fake) leave by themselves
+            swd.unplug()
         wait_for(lambda: not swd.board_present(args.probe), float("inf"))
+
+
+def add_arguments(p):
+    p.add_argument("--elf", help="test firmware (cloud build of env boardtest_f103)")
+    p.add_argument("--csv", default="C:/Dev/notes/board-tests.csv", help="results file (kept out of git)")
+    p.add_argument("--probe", help="ST-Link serial number, if several are plugged")
+    p.add_argument("--fake", action="store_true", help="simulated boards, no probe needed (fake_swd.py)")
+
+
+def setup(p, args):
+    """Checks the arguments; with --fake, replaces the SWD layer by the simulated boards."""
+    global swd
+    if args.fake:
+        import fake_swd
+        swd = fake_swd
+        args.elf = args.elf or "fake.elf"
+    elif not args.elf:
+        p.error("--elf is required (unless --fake)")
+    else:
+        swd.rtt_symbol(args.elf)  # fails early on a wrong ELF
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_arguments(p)
+    args = p.parse_args()
+    setup(p, args)
+    try:
+        run(ConsoleOperator(), args)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board tester</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2228; --muted: #66707c; --line: #dde1e6;
+    --accent: #2563eb; --pass: #15803d; --fail: #b91c1c; --warn: #b45309; --pass-bg: #dcfce7; --fail-bg: #fee2e2;
+    --log-bg: #0f1419; --log-text: #d6dde4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161b; --card: #1b2128; --text: #e6eaee; --muted: #9aa4af; --line: #2c343d;
+      --accent: #60a5fa; --pass: #4ade80; --fail: #f87171; --warn: #fbbf24; --pass-bg: #14301f; --fail-bg: #3a1a1a;
+      --log-bg: #0b0e12; --log-text: #c9d1d9;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+  .row2 > * { min-width: 0; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  #status { color: var(--muted); }
+  #conn { margin-left: auto; font-size: 13px; color: var(--fail); }
+  .badge { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--line); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+  .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; }
+  @media (max-width: 760px) { .row2 { grid-template-columns: minmax(0, 1fr); } }
+  #mark { font-size: 34px; font-weight: 700; letter-spacing: .03em; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  .mono { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .chip { font-size: 12px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--line); }
+  .PASS { color: var(--pass); background: var(--pass-bg); border-color: transparent; }
+  .FAIL { color: var(--fail); background: var(--fail-bg); border-color: transparent; }
+  .locked { color: var(--warn); font-weight: 600; }
+  #question.active { border: 2px solid var(--accent); }
+  #qtext { font-size: 18px; margin: 4px 0 12px; white-space: pre-wrap; }
+  #qtext.unlock { color: var(--fail); font-weight: 600; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, input { font: inherit; border-radius: 8px; }
+  button { padding: 9px 18px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { background: var(--fail); border-color: var(--fail); color: #fff; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  input { padding: 8px 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 0; width: 240px; max-width: 100%; }
+  #log { background: var(--log-bg); color: var(--log-text); font: 13px/1.4 ui-monospace, Consolas, monospace;
+         height: 260px; overflow: auto; padding: 10px; border-radius: 8px; white-space: pre-wrap; margin: 0; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; font-size: 13px; width: 100%; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.note { white-space: normal; min-width: 260px; max-width: 420px; color: var(--muted); }
+  th { color: var(--muted); font-weight: 600; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Board tester</h1>
+    <span id="fake" class="badge" hidden>simulated boards</span>
+    <span id="status">connecting...</span>
+    <span id="conn" hidden>connection lost, retrying...</span>
+  </header>
+
+  <div class="row2">
+    <section class="card" id="boardcard">
+      <h2>Board</h2>
+      <div id="noboard" class="muted">No board.</div>
+      <div id="board" hidden>
+        <div id="mark"></div>
+        <div class="kv">
+          <span>UID</span><span id="uid" class="mono"></span>
+          <span>Chip</span><span id="chip"></span>
+          <span>Protection</span><span id="protection"></span>
+          <span>Last session</span><span id="last"></span>
+        </div>
+        <div class="chips" id="history"></div>
+        <div id="lastnote" class="muted" style="margin-top:6px;font-size:13px"></div>
+      </div>
+    </section>
+
+    <section class="card" id="question">
+      <h2>Question</h2>
+      <div id="noq" class="muted">Nothing to answer.</div>
+      <div id="q" hidden>
+        <div id="qtext"></div>
+        <div class="controls" id="qcontrols"></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Log</h2>
+    <pre id="log"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Results (newest first)</h2>
+    <div class="table-wrap"><table id="results"></table></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let since = 0, questionId = null, lastHistory = "";
+
+function el(tag, props = {}, text) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+async function answer(value) {
+  const id = questionId;
+  const controls = [...$("qcontrols").querySelectorAll("button, input")];
+  const states = controls.map(c => c.disabled);
+  controls.forEach(c => { c.disabled = true; });
+  let ok = false;
+  try {
+    const r = await fetch("/answer", { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify({ id, value }) });
+    ok = r.ok;
+  } catch (e) { /* network error: the operator can try again */ }
+  if (!ok && id === questionId) controls.forEach((c, k) => { c.disabled = states[k]; });
+}
+
+function showQuestion(q) {
+  $("question").classList.toggle("active", !!q);
+  $("noq").hidden = !!q;
+  $("q").hidden = !q;
+  if (!q) { questionId = null; return; }
+  if (q.id === questionId) return;      // same question: keep what is being typed
+  questionId = q.id;
+  const text = $("qtext"), box = $("qcontrols");
+  text.textContent = q.text.trim();
+  text.className = q.kind === "unlock" ? "unlock" : "";
+  box.replaceChildren();
+
+  if (q.kind === "yes") {
+    const yes = el("button", { className: q.default === "y" ? "primary" : "" }, "Yes");
+    const no = el("button", { className: q.default === "n" ? "primary" : "" }, "No");
+    yes.onclick = () => answer("y");
+    no.onclick = () => answer("n");
+    box.append(yes, no);
+    (q.default === "n" ? no : yes).focus();
+  } else if (q.kind === "ok") {
+    const done = el("button", { className: "primary" }, "Done");
+    done.onclick = () => answer("");
+    box.append(done);
+    done.focus();
+  } else if (q.kind === "unlock") {
+    const input = el("input", { placeholder: "type UNLOCK", autocomplete: "off", spellcheck: false });
+    const erase = el("button", { className: "danger", disabled: true }, "Erase and unlock");
+    const skip = el("button", {}, "Skip (keep locked)");
+    input.oninput = () => { erase.disabled = input.value !== "UNLOCK"; };
+    erase.onclick = () => answer(input.value);
+    skip.onclick = () => answer("skip");
+    box.append(input, erase, skip);
+    skip.focus();
+  } else {                              // text or number
+    const input = el("input", { value: q.default || "", autocomplete: "off" });
+    if (q.kind === "number") input.inputMode = "decimal";
+    const send = el("button", { className: "primary" }, "Send");
+    const ok = () => q.kind !== "number" || /^\s*-?\d+([.,]\d+)?\s*$/.test(input.value);
+    input.oninput = () => { send.disabled = !ok(); };
+    send.disabled = !ok();
+    send.onclick = () => answer(input.value);
+    input.onkeydown = e => { if (e.key === "Enter" && ok()) answer(input.value); };
+    box.append(input, send);
+    input.focus();
+    input.select();
+  }
+}
+
+function showBoard(b) {
+  $("noboard").hidden = !!b;
+  $("board").hidden = !b;
+  if (!b) return;
+  $("mark").textContent = b.mark || "?";
+  $("uid").textContent = b.uid || "unreadable";
+  $("chip").textContent = b.chip || "";
+  $("protection").textContent = b.protection || "";
+  $("protection").className = b.protection === "open" ? "" : "locked";
+  $("last").textContent = b.last_date || "new board";
+  $("lastnote").textContent = b.last_note ? "Notes: " + b.last_note : "";
+  const chips = $("history");
+  chips.replaceChildren();
+  for (const [k, v] of Object.entries(b.history || {})) {
+    chips.append(el("span", { className: "chip " + v }, k + " " + v));
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/state?since=" + since);
+    const s = await r.json();
+    $("conn").hidden = true;
+    $("fake").hidden = !s.fake;
+    $("status").textContent = s.status;
+    showBoard(s.board);
+    showQuestion(s.question);
+    if (s.log.length) {
+      const log = $("log");
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+      log.textContent += s.log.map(l => l.text).join("\n") + "\n";
+      since = s.log[s.log.length - 1].i;
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+  } catch (e) {
+    $("conn").hidden = false;
+  }
+  setTimeout(poll, 500);
+}
+
+async function history() {
+  try {
+    const r = await fetch("/history");
+    const h = await r.json();
+    const key = JSON.stringify(h.rows);
+    if (key !== lastHistory) {
+      lastHistory = key;
+      const t = $("results");
+      t.replaceChildren();
+      const head = el("tr");
+      for (const c of h.columns) head.append(el("th", {}, c));
+      t.append(head);
+      for (const row of h.rows) {
+        const tr = el("tr");
+        for (const c of h.columns) {
+          const v = row[c] || "";
+          tr.append(el("td", { className: c === "note" ? "note" : (v === "PASS" || v === "FAIL" ? v : "") }, v));
+        }
+        t.append(tr);
+      }
+      if (!h.rows.length) {
+        const tr = el("tr");
+        tr.append(el("td", { className: "muted", colSpan: h.columns.length }, "No results yet."));
+        t.append(tr);
+      }
+    }
+  } catch (e) { /* retried */ }
+  setTimeout(history, 3000);
+}
+
+poll();
+history();
+</script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+"""
+Simulated boards with the same functions as swd.py, to try board_test.py and the web page without a probe:
+
+    python tools/web.py --fake
+
+A board appears a few seconds after start, and again a few seconds after the previous one is "unplugged" (the
+end of its test). The first board is locked (to try the unlock button), the next ones are open. Every board
+passes all tests; the UID changes from board to board.
+"""
+import time
+
+PLUG_DELAY = 3.0        # s between the end of a board and the next one
+_boards = 0             # boards plugged so far
+_present_since = time.time() + PLUG_DELAY
+_locked = True
+
+
+def _uid():
+    return f"FA4E0000FA4E0000{_boards:08X}"
+
+
+def board_present(probe_id=None):
+    global _boards, _present_since, _locked
+    now = time.time()
+    if now < _present_since:
+        return False
+    if _present_since > 0:
+        _present_since = 0   # plugged: stays until unplug()
+        _boards += 1
+        _locked = _boards == 1
+    return True
+
+
+def unplug():
+    """The operator unplugs the board: board_test.run() calls this once the row is saved (fake mode only)."""
+    global _present_since
+    _present_since = time.time() + PLUG_DELAY
+
+
+def read_identity(probe_id=None):
+    time.sleep(0.3)
+    return {"cpuid": 0x412FC231, "idcode": 0x13090414, "obr": 0x03FFFFFE if _locked else 0x03FFFFFC,
+            "flash_kb": None if _locked else 256, "uid": None if _locked else _uid(),
+            "protection": "locked" if _locked else "open",
+            "chip": "GD32 dev 414 ? KB (fake)" if _locked else "GD32 dev 414 256 KB (fake)"}
+
+
+def unlock(probe_id=None):
+    global _locked
+    time.sleep(2)
+    _locked = False
+    return True, "unlocked, flash erased (OBR 03FFFFFC) (fake)"
+
+
+def flash(elf_path, probe_id=None):
+    time.sleep(2)
+    return True, "flashed (fake)"
+
+
+def rtt_symbol(elf_path):
+    return 0x20000000
+
+
+class Firmware:
+
+    def __init__(self, elf_path, probe_id=None):
+        self.in_calls = 0   # power button: held at the first "IN" after "?" (stage 3), released after
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def command(self, text, timeout=2.0):
+        name = text.split()[0]
+        time.sleep(0.2)
+        if name == "?":
+            self.in_calls = 0
+        button = "1" if name == "IN" and self.in_calls == 0 else "0"
+        self.in_calls += name == "IN"
+        answers = {
+            "?": {"fw": "boardtest", "v": "1", "uid": _uid(), "boot_button": "1"},
+            "IN": {"charger": "1", "break_l": "1", "break_r": "1", "button": button},
+            "UART": {"u2_to_u3": "32", "u3_to_u2": "32", "echo_u2": "0", "echo_u3": "0", "of": "32"},
+            "ADC": {"dc_l": "2010", "dc_r": "2030", "vds_lu": "1990", "vds_lv": "2000", "vds_ru": "2005",
+                    "vds_rv": "1995", "vbus_cv": "1500"},
+            "HALL": {"seen_l": "7E", "changes_l": "20", "seen_r": "7E", "changes_r": "22"},
+        }
+        if name == "HALL":
+            time.sleep(2)
+        if name == "OFF":
+            unplug()  # the latch releases: the MCU stops answering
+        return dict(answers.get(name, {}), args=[])
