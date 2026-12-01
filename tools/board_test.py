@@ -96,7 +96,7 @@ STAGES = {
 }
 STAGE_IDS = list(STAGES)
 # a power stage drives the MOSFETs: it runs only after the stage that checks what it relies on has passed
-REQUIRES = {"4b": "4a", "4c": "4b", "5": "4b"}
+REQUIRES = {"4b": "4a", "4c": "4b", "5": "4c"}
 
 
 def pass_fail(ok):
@@ -395,7 +395,9 @@ def power_off(op, args):
     """End of a power stage, also after an error: outputs off, latch released, supply off."""
     try:
         with swd.Firmware(args.elf, args.probe) as fw:
-            fw.command("STOP")
+            stop = fw.command("STOP")
+            if not gates_ok(stop):
+                op.say(f"  WARNING: gates not off after STOP: R {stop['gates_r']} L {stop['gates_l']}")
             fw.command("OFF")
     except Exception as e:  # the operator switches the supply off anyway
         op.say(f"  could not stop the board over SWD: {e}")

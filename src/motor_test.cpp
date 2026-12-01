@@ -9,7 +9,7 @@
  * Commands (POWER, motor connected, wheel free):
  *   DRV <R|L> <supply cV>          driver + hall sensor + motor init (once per start-up), all phases OFF after
  *   PAIR <R|L> <hi> <lo> <cV> <ms> phase <hi> high side at <cV> centivolts (PWM, low side complementary), phase
- *                                  <lo> low side on, third phase OFF, for <ms>: the rotor aligns, hall state read
+ *                                  <lo> low side on, third phase off (PHASE_HI duty 0), for <ms>: the rotor aligns, hall state read
  *   OL <R|L> <cV> <crad/s> <s>     velocity open loop at <cV>, <crad/s> centiradians per second for <s> seconds:
  *                                  hall changes and steps (+1 / -1 along the hall sequence)
  *   FOC <R|L> <align cV> <cV> <s>  initFOC() with voltage_sensor_align = <align cV>, then voltage torque control at
@@ -163,7 +163,9 @@ void cmdPair(int m, const int *n) {
   }
   MotorUnderTest *mt = start(m);
   if (!mt) return;
-  PhaseState state[3] = {PhaseState::PHASE_OFF, PhaseState::PHASE_OFF, PhaseState::PHASE_OFF};
+  // third phase: PHASE_HI at duty 0 = high side driven off, low side at its off-state level (CCxNE=0, OSSR=1:
+  // RM0008 Table 83, not verified). Not PHASE_OFF: with MOE=1 it braked like PHASE_ON on #60. Gates read back.
+  PhaseState state[3] = {PhaseState::PHASE_HI, PhaseState::PHASE_HI, PhaseState::PHASE_HI};
   float u[3] = {0, 0, 0};
   state[hi] = state[lo] = PhaseState::PHASE_ON;
   u[hi] = volts(cv);
@@ -174,7 +176,7 @@ void cmdPair(int m, const int *n) {
   bool ok = true;
   uint32_t t0 = millis();
   while (ok && millis() - t0 < 20) ok = healthy(*mt, baseCv, &minCv);
-  // the third phase must be off (high 0, low 1): PHASE_OFF is not trusted (#60)
+  // the third phase must read off (high 0, low 1)
   char gates[7];
   readGates(m, gates);
   while (ok && millis() - t0 < (uint32_t)ms) ok = healthy(*mt, baseCv, &minCv);
