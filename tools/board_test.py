@@ -375,7 +375,7 @@ def power_on(op, args, row, supply, setup):
     if swd.board_present(args.probe):  # MCU powered by the 3.3 V wire or the probe lines
         with swd.Firmware(args.elf, args.probe) as fw:
             fw.command("OFF")
-    if not op.ask_yes(f"  ST-Link 3.3 V wire REMOVED (keep GND, SWDIO, SWCLK). {setup}. Supply set to {supply} "
+    if not op.ask_yes(f"  ST-Link 3.3 V wire REMOVED (keep GND, SWDIO, SWCLK). {setup}. Supply set to {supply} (CHECK THE CURRENT LIMIT) "
                       "but still OFF. Done?"):
         return False
     op.wait_ok("  Switch the lab supply ON now (the board stays off until the button is pressed).", button="Supply is ON")
@@ -473,7 +473,9 @@ def run_pairs(fw, motor):
         # third phase off (high 0, low 1) and low side of <lo> on (0): PHASE_OFF is not trusted (#60)
         if r["ok"] != "1" or g[third] != "0" or g[third + 3] != "1" or g[lo + 3] != "0":
             return False, halls, (f"pair {hi}->{lo}: ok={r['ok']} break={r['bif']} gates {g} "
-                                  f"PC2 {int(r['base_cv']) / 100:.2f} -> {int(r['min_cv']) / 100:.2f} V")
+                                  f"PC2 {int(r['base_cv']) / 100:.2f} -> {int(r['min_cv']) / 100:.2f} V"
+                                  + (f" (bus dropped: supply current limit below {MOTOR_SUPPLY}?)"
+                                     if r["ok"] != "1" and r["bif"] == "0" else ""))
     return True, halls, ""
 
 
