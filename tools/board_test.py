@@ -10,7 +10,7 @@ start at the first stage that is not passed yet (e.g. after a repair). Then it w
 Stages (the operator is asked before each one, and can skip it):
   1 diode   power off: diode test of the power stage with a multimeter, entered by hand
   2 logic   supply OFF, board powered by the ST-Link 3.3 V: flash, LED, charger input, break inputs, UART loopback
-  3 power   ST-Link 3.3 V wire REMOVED, lab supply 15 V / 100 mA: idle current, button and latch, bus voltage,
+  3 power   ST-Link 3.3 V wire REMOVED, lab supply 24 V / 300 mA: idle current, button and latch, bus voltage,
             buzzer, hall sensors, switch off by the latch
 Stages 4 (MOSFETs and phase currents) and 5 (FOC) come later (power stage driven by SimpleFOC).
 
@@ -31,7 +31,13 @@ import swd  # noqa: E402
 from operator_io import ConsoleOperator  # noqa: E402
 
 FW_VERSION = "1"            # test firmware version expected (src/main.cpp FW_VERSION)
-VBUS_TOLERANCE = 0.05       # bus voltage read by the board vs supply voltage entered
+SUPPLY = "24 V / 300 mA"    # stage 3 supply. The power button only works from ~20 V: pressed, it puts
+                            # BATT x 2k/(30k+2k) on D1 + base of Q1 (EFeru schematic, connectors and supplies
+                            # sheets): 0.9 V measured at 15 V (board 6427), too low; 24 V works.
+# PC2 reads the bus after the TIP127 Q2 (divider 30k/1k). PROVISIONAL limits, from one board only (3946: 13.0 V read
+# with 15 V supplied): to be set from more boards and a +VSW multimeter measurement (Candas1/simplefoc-work#59).
+VBUS_BELOW_MAX = 3.0        # V, PC2 at most this much below the supply voltage entered
+VBUS_ABOVE_MAX = 0.5        # V, PC2 at most this much above it
 VSW_OFF_MAX = 1.0           # V on PC2 (logic supply +VSW) when the board is off
 VSW_ON_MIN = 0.5            # fraction of the supply voltage on PC2 when the board is on (latch holds)
 HALL_ALL_STATES = 0x7E      # bits 1..6: the 6 valid hall states seen
@@ -167,7 +173,7 @@ def stage_power(op, row, args):
     # through the SWDIO / SWCLK lines. So the test never relies on the MCU starting by itself: it releases the
     # latch before the supply is switched on, and resets the MCU over SWD while the button is held.
     # PC2 (bus voltage divider) is after the TIP127: it reads the logic supply +VSW, ~0 V when the board is off.
-    op.say("\n--- Stage 3: power (lab supply 15 V, current limit 100 mA)")
+    op.say(f"\n--- Stage 3: power (lab supply {SUPPLY})")
     if not op.ask_yes("  Supply OFF and the ST-Link 3.3 V wire still plugged?"):
         return False
     with swd.Firmware(args.elf, args.probe) as fw:
@@ -176,7 +182,7 @@ def stage_power(op, row, args):
         fw.command("OFF")  # latch released: the board stays off when the supply comes on
 
     if not op.ask_yes("  REMOVE the ST-Link 3.3 V wire now (keep GND, SWDIO, SWCLK). Both motors plugged, halls "
-                      "included. Supply set to 15 V / 100 mA but still OFF. Done?"):
+                      f"included. Supply set to {SUPPLY} but still OFF. Done?"):
         return False
     row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
     row["idle_ma"] = op.ask_float("  Current on the supply display, button NOT pressed [mA]:")
@@ -214,7 +220,7 @@ def stage_power(op, row, args):
         if row["latch"] == "FAIL":
             op.say(f"  the logic supply dropped to {row['vbus_v']:.2f} V: the latch does not hold the board on")
             return True
-        row["vbus"] = pass_fail(abs(row["vbus_v"] - row["supply_v"]) <= VBUS_TOLERANCE * row["supply_v"])
+        row["vbus"] = pass_fail(-VBUS_BELOW_MAX <= row["vbus_v"] - row["supply_v"] <= VBUS_ABOVE_MAX)
         op.say(f"  bus voltage read by the board: {row['vbus_v']:.2f} V (supply {row['supply_v']} V)")
         vsw_meter = op.ask("  Optional: +VSW measured with the multimeter on pin 1 of a side connector [V] "
                            "(empty to skip)?")

@@ -21,15 +21,15 @@ Status: **logic and power-up stages written, not tested on hardware yet**. MOSFE
 |---|---|---|
 | 1 diode | nothing powered | diode test of the power stage with a multimeter (entered by hand) |
 | 2 logic | supply off, ST-Link 3.3 V | flash, LED, charger input, overcurrent inputs, USART2 ↔ USART3, ADC values |
-| 3 power | ST-Link 3.3 V wire removed, supply 15 V / 100 mA | idle current, button and power latch, bus voltage, buzzer, hall sensors, switch-off |
-| 4 (to do) | supply 15 V / 0.5–1 A, motors | each MOSFET alone, high/low pairs, phase current amps vs DC shunt, open loop |
+| 3 power | ST-Link 3.3 V wire removed, supply 24 V / 300 mA (the power button needs ~20 V or more) | idle current, button and power latch, bus voltage, buzzer, hall sensors, switch-off |
+| 4 (to do) | supply 24 V / 0.5–1 A, motors | each MOSFET alone, high/low pairs, phase current amps vs DC shunt, open loop |
 | 5 (to do) | same | short FOC run on both motors |
 
 ## Wiring
 - ST-Link on the SWD header: SWDIO, GND, SWCLK, and 3V3 for stage 2 only.
 - Crossed cable between the two side connectors, two wires: USART2 TX (PA2) → USART3 RX (PB11), USART3 TX (PB10) →
   USART2 RX (PA3). No GND wire: both connectors are on the same board, so their GND pins are already the same net.
-  **Do not connect pin 1** (+VSW, ~15 V).
+  **Do not connect pin 1** (+VSW, logic supply from the bus).
 - Both motors (phases and hall sensors) plugged for stage 3 and later.
 
 ## Usage
