@@ -468,7 +468,8 @@ def run_pairs(fw, motor):
         g = r["gates"]
         # third phase off (high 0, low 1) and low side of <lo> on (0): PHASE_OFF is not trusted (#60)
         if r["ok"] != "1" or g[third] != "0" or g[third + 3] != "1" or g[lo + 3] != "0":
-            return False, halls, f"pair {hi}->{lo}: ok={r['ok']} break={r['bif']} gates {g}"
+            return False, halls, (f"pair {hi}->{lo}: ok={r['ok']} break={r['bif']} gates {g} "
+                                  f"PC2 {int(r['base_cv']) / 100:.2f} -> {int(r['min_cv']) / 100:.2f} V")
     return True, halls, ""
 
 
