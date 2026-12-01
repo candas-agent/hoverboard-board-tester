@@ -14,7 +14,7 @@ Stages (the operator is asked before each one, and can skip it):
             buzzer, hall sensors, switch off by the latch
   4a gates  supply OFF, ST-Link 3.3 V: each of the 12 gate driver inputs driven by the timer and read back, break
             inputs PA6 / PB12 forced low: which timer breaks, outputs off during the break
-  4b switches  24 V / 100 mA, motors UNPLUGGED: each MOSFET alone, duty ramp stopped as soon as PC2 drops (short)
+  4b switches  24 V / 100 mA, motors plugged or not: each MOSFET alone, duty ramp stopped as soon as PC2 drops (short)
   4c motors 24 V / 1 A, motors plugged, wheels free: 6 high/low pairs (6 distinct hall states), open loop both ways
   5 foc     24 V / 2 A: initFOC, then voltage torque control both ways
 Stages 4a and 4b write the timer registers (one MOSFET at a time), 4c and 5 use SimpleFOC (src/motor_test.cpp).
@@ -411,7 +411,10 @@ def gates_ok(answer):
 def stage_switches(op, row, args):
     op.say(f"\n--- Stage 4b: each MOSFET alone (lab supply {SW_SUPPLY})")
     op.say("  A shorted MOSFET or gate driver shows as a drop of the bus voltage (PC2): the ramp stops at once.")
-    if not power_on(op, args, row, SW_SUPPLY, "Both motor PHASE wires UNPLUGGED (halls may stay)"):
+    # Motors may stay plugged (owner's choice): a switch alone makes no current path on a good board. But the
+    # windings join the 3 phases: a short anywhere on that motor (e.g. V high) already shows when U low is tested.
+    plugged = op.ask_yes("  Motor phase wires plugged? (no = unplugged: the failing switch is then located exactly)")
+    if not power_on(op, args, row, SW_SUPPLY, "Motors as answered above"):
         return False
     try:
         with swd.Firmware(args.elf, args.probe) as fw:
@@ -429,9 +432,11 @@ def stage_switches(op, row, args):
             motor, sw, r = failed
             row["sw_detail"] = (f"{motor} {SW_NAMES[sw]} duty {r['duty']}/1000 PC2 {int(r['base_cv']) / 100:.2f} -> "
                                 f"{int(r['min_cv']) / 100:.2f} V break {r['bif']}")
+            if plugged:
+                row["sw_detail"] += f" (motor plugged: the short can be anywhere on motor {motor}, check with stage 1)"
             op.say(f"  FAIL: {row['sw_detail']}. Stopped: no other MOSFET switched on.")
         else:
-            row["sw_detail"] = "12 switches, no drop"
+            row["sw_detail"] = "12 switches, no drop" + (" (motors plugged)" if plugged else "")
     finally:
         power_off(op, args)
     return True

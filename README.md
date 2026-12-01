@@ -25,7 +25,7 @@ yet**; stages 4b to 5 run on STM32 boards only for now.
 | 2 logic | supply off, ST-Link 3.3 V | flash, LED, charger input, overcurrent inputs, USART2 ↔ USART3, ADC values |
 | 3 power | ST-Link 3.3 V wire removed, supply 24 V / 300 mA (the power button needs ~20 V or more) | idle current, button and power latch, bus voltage, buzzer, hall sensors, switch-off |
 | 4a gates | supply off, ST-Link 3.3 V | each of the 12 gate driver inputs driven by its timer and read back; overcurrent inputs PA6 / PB12 forced low: which timer breaks, outputs off during the break |
-| 4b switches | 24 V / 100 mA, motor **phases unplugged** | each MOSFET alone, duty ramp 5 → 95 % stopped as soon as the bus voltage (PC2) drops: a shorted leg |
+| 4b switches | 24 V / 100 mA, motors plugged or not | each MOSFET alone, duty ramp 5 → 95 % stopped as soon as the bus voltage (PC2) drops: a shorted leg (motor plugged: the short is somewhere on that motor; unplugged: on that leg) |
 | 4c motors | 24 V / 1 A, motors plugged, wheels free | 6 high/low pairs: 6 distinct hall states (every MOSFET conducts); open loop both ways |
 | 5 foc | 24 V / 2 A, same | SimpleFOC `initFOC()`, then voltage torque control both ways |
 
@@ -39,7 +39,7 @@ Some thresholds are provisional (marked in `tools/board_test.py`).
 - Crossed cable between the two side connectors, two wires: USART2 TX (PA2) → USART3 RX (PB11), USART3 TX (PB10) →
   USART2 RX (PA3). No GND wire: both connectors are on the same board, so their GND pins are already the same net.
   **Do not connect pin 1** (+VSW, logic supply from the bus).
-- Both motors (phases and hall sensors) plugged for stages 3, 4c and 5; phases unplugged for stage 4b.
+- Both motors (phases and hall sensors) plugged for stage 3 and later (phases may be unplugged in stage 4b to locate a short).
 
 ## Usage
 Build the firmware (GitHub Actions, or `pio run -e boardtest_f103`), then:
