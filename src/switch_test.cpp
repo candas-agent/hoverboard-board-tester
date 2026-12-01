@@ -87,6 +87,9 @@ static void timerSetup(int m) {
   t->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;
 }
 
+// registers read by the last switchStart (reported by GATE: diagnosis of the MOE set-up)
+static uint32_t bdtrNow, bdtrLater, srLater;
+
 // One switch given to the timer at duty 0. False if the break input is active (MOE cannot be set).
 static bool switchStart(int m, int sw) {
   TIM_TypeDef *t = TIMERS[m];
@@ -94,7 +97,11 @@ static bool switchStart(int m, int sw) {
   timerSetup(m);
   t->CCER = isLow(sw) ? (TIM_CCER_CC1NE | TIM_CCER_CC1NP) << (4 * channel) : TIM_CCER_CC1E << (4 * channel);
   t->BDTR |= TIM_BDTR_MOE;
-  if (!(t->BDTR & TIM_BDTR_MOE)) return false;
+  bdtrNow = t->BDTR;
+  delayMicroseconds(5);   // MOE did not read back at once on 6427 (4a, 2026-12-01): read it again a bit later
+  bdtrLater = t->BDTR;
+  srLater = t->SR;
+  if (!(bdtrLater & TIM_BDTR_MOE)) return false;
   setPinAlternate(GATE_PINS[m][sw], true);
   return true;
 }
@@ -142,8 +149,9 @@ void cmdGate(int m, const int *n) {
   readGates(0, gr);
   readGates(1, gl);
   switchStop(m, sw);
-  rtt.printf("= GATE m=%c sw=%d duty=%d moe=%d gates_r=%s gates_l=%s\n", m ? 'L' : 'R', sw, duty, started ? 1 : 0,
-             gr, gl);
+  rtt.printf("= GATE m=%c sw=%d duty=%d moe=%d gates_r=%s gates_l=%s bdtr=%04lX bdtr5us=%04lX sr=%04lX\n",
+             m ? 'L' : 'R', sw, duty, started ? 1 : 0, gr, gl, (unsigned long)bdtrNow, (unsigned long)bdtrLater,
+             (unsigned long)srLater);
 }
 
 void cmdBreak(const int *n) {
@@ -158,7 +166,10 @@ void cmdBreak(const int *n) {
   }
   if (!enterRegisterTests()) return;
   // the same switch of both motors on all the time
-  bool started = switchStart(0, sw) && switchStart(1, sw);
+  // both timers set up (each set-up clears its break flag), even if the first one fails
+  bool startedR = switchStart(0, sw);
+  bool startedL = switchStart(1, sw);
+  bool started = startedR && startedL;
   switchDuty(0, sw, 1000);
   switchDuty(1, sw, 1000);
   delay(2);
