@@ -494,7 +494,8 @@ def pairs_turn(halls):
     steps = [s - 6 if s > 3 else s for s in steps]                   # -2..3
     if any(abs(s) > 2 for s in steps):
         return False
-    return abs(sum(steps)) == 6 and not (min(steps) < 0 < max(steps))
+    # one electrical turn, +-1 for a first or last reading on a hall edge (6427 R: 5 steps on a good motor)
+    return 5 <= abs(sum(steps)) <= 7 and not (min(steps) < 0 < max(steps))
 
 
 def run_pairs(fw, motor):
