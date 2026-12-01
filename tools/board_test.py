@@ -34,12 +34,15 @@ FW_VERSION = "1"            # test firmware version expected (src/main.cpp FW_VE
 SUPPLY = "24 V / 300 mA"    # stage 3 supply. The power button only works from ~20 V: pressed, it puts
                             # BATT x 2k/(30k+2k) on D1 + base of Q1 (EFeru schematic, connectors and supplies
                             # sheets): 0.9 V measured at 15 V (board 6427), too low; 24 V works.
-# PC2 reads the bus after the TIP127 Q2 (divider 30k/1k). PROVISIONAL limits, from one board only (3946: 13.0 V read
-# with 15 V supplied): to be set from more boards and a +VSW multimeter measurement (Candas1/simplefoc-work#59).
+# PC2 reads the bus after the switch TIP127 Q2 (divider 30k/1k), before the regulator Q3 that makes +VSW (14.3 V
+# measured). PROVISIONAL limits: PC2 read 2.0 V below the supply at 15 V (3946) and 2.3 V below at 24 V (6427).
 VBUS_BELOW_MAX = 3.0        # V, PC2 at most this much below the supply voltage entered
 VBUS_ABOVE_MAX = 0.5        # V, PC2 at most this much above it
-VSW_OFF_MAX = 1.0           # V on PC2 (logic supply +VSW) when the board is off
+VSW_OFF_MAX = 1.0           # V on PC2 when the board is off
 VSW_ON_MIN = 0.5            # fraction of the supply voltage on PC2 when the board is on (latch holds)
+# Power button on PA1, through R2 51k from the button divider (~supply x 2/32: 1.5 V at 24 V, 0.91 V measured at
+# 15 V). Below the digital input threshold of the MCU at 24 V, so it is read with the ADC (12 bits, 3.3 V).
+BUTTON_ADC_MIN = 400        # ~0.32 V: pressed above, released below
 HALL_ALL_STATES = 0x7E      # bits 1..6: the 6 valid hall states seen
 
 # one row per test session; empty = not run in that session
@@ -172,7 +175,7 @@ def stage_power(op, row, args):
     # The MCU is first powered by the ST-Link 3.3 V. Once that wire is removed it often keeps running, powered
     # through the SWDIO / SWCLK lines. So the test never relies on the MCU starting by itself: it releases the
     # latch before the supply is switched on, and resets the MCU over SWD while the button is held.
-    # PC2 (bus voltage divider) is after the TIP127: it reads the logic supply +VSW, ~0 V when the board is off.
+    # PC2 (bus voltage divider) is after the TIP127 switch: ~0 V when the board is off.
     op.say(f"\n--- Stage 3: power (lab supply {SUPPLY})")
     if not op.ask_yes("  Supply OFF and the ST-Link 3.3 V wire still plugged?"):
         return False
@@ -191,7 +194,7 @@ def stage_power(op, row, args):
         row["note"] += f"idle {row['idle_ma']} mA; "
     if swd.board_present(args.probe):  # MCU still running, powered by the probe lines
         vsw_off = read_vsw(args)
-        op.say(f"  logic supply with the button not pressed: {vsw_off:.2f} V (expected ~0)")
+        op.say(f"  bus after the TIP127 (PC2), button not pressed: {vsw_off:.2f} V (expected ~0)")
         if vsw_off > VSW_OFF_MAX:
             row["note"] += f"VSW {vsw_off:.2f} V while off (TIP127 leak?); "
 
@@ -205,27 +208,26 @@ def stage_power(op, row, args):
         ident = check_firmware(op, fw, row)
         if not ident:
             return False
-        row["boot_button"] = pass_fail(ident.get("boot_button") == "1")
-        held = fw.command("IN")["button"] == "1"
-        vsw_held = vsw_volts(fw.command("ADC"))
-        op.say(f"  logic supply with the button pressed: {vsw_held:.2f} V")
+        adc = fw.command("ADC")
+        held = int(adc["button"]) >= BUTTON_ADC_MIN
+        # the board started from the button alone (the MCU answers) and the MCU sees it pressed
+        row["boot_button"] = pass_fail(held)
+        op.say(f"  button pressed: PA1 ADC {adc['button']}, bus after the TIP127 (PC2) {vsw_volts(adc):.2f} V")
 
         op.wait_ok("  Release the button.", button="Released")
-        released = fw.command("IN")["button"] == "0"
-        row["button"] = pass_fail(held and released)
         adc = record_adc(fw, row)
+        released = int(adc["button"]) < BUTTON_ADC_MIN
+        row["button"] = pass_fail(held and released)
+        if row["button"] == "FAIL":
+            row["note"] += f"button ADC released {adc['button']}; "
         row["vbus_v"] = vsw_volts(adc)
-        # the MCU answers even if the latch failed (probe lines): the logic supply tells whether it holds
+        # the MCU answers even if the latch failed (probe lines): PC2 tells whether it holds
         row["latch"] = pass_fail(row["vbus_v"] > VSW_ON_MIN * row["supply_v"])
         if row["latch"] == "FAIL":
-            op.say(f"  the logic supply dropped to {row['vbus_v']:.2f} V: the latch does not hold the board on")
+            op.say(f"  the bus after the TIP127 dropped to {row['vbus_v']:.2f} V: the latch does not hold the board on")
             return True
         row["vbus"] = pass_fail(-VBUS_BELOW_MAX <= row["vbus_v"] - row["supply_v"] <= VBUS_ABOVE_MAX)
         op.say(f"  bus voltage read by the board: {row['vbus_v']:.2f} V (supply {row['supply_v']} V)")
-        vsw_meter = op.ask("  Optional: +VSW measured with the multimeter on pin 1 of a side connector [V] "
-                           "(empty to skip)?")
-        if vsw_meter:
-            row["note"] += f"VSW meter {vsw_meter} V; "
 
         fw.command("BUZ 500 2000", timeout=3)
         row["buzzer"] = pass_fail(op.ask_yes("  Did you hear the buzzer?"))
@@ -242,7 +244,7 @@ def stage_power(op, row, args):
 
         fw.command("OFF")
     time.sleep(1)
-    # the logic supply must be gone. If the MCU still answers (probe lines), it can measure it.
+    # the board must be off. If the MCU still answers (probe lines), it measures PC2.
     vsw_after = read_vsw(args) if swd.board_present(args.probe) else 0.0
     row["latch_off"] = pass_fail(vsw_after <= VSW_OFF_MAX
                                  and op.ask_yes("  Board switched off (supply current back to the idle value)?"))
