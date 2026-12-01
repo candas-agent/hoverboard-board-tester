@@ -275,7 +275,10 @@ class Firmware:
                 break
             if line.startswith("! "):
                 raise RuntimeError(f"firmware error for '{text}': {line[2:]}")
-            if line.startswith("= "):
+            if line.startswith("# ") and line.endswith(" ready"):
+                raise RuntimeError(f"the board restarted during '{text}' (logic supply dropped?)")
+            # the answer to this command, not a late answer to an earlier one
+            if line.startswith("= ") and line[2:].split()[:1] == text.split()[:1]:
                 return parse_answer(line[2:])
             # "# ..." messages and anything else are ignored
         raise TimeoutError(f"no answer to '{text}'")

@@ -428,6 +428,8 @@ def stage_switches(op, row, args):
             for motor in "RL":
                 for sw in SW_ORDER:
                     r = fw.command(f"SW {motor} {sw} {SW_DROP_CV}", timeout=5)
+                    op.say(f"  {motor} {SW_NAMES[sw]}: ok={r['ok']} duty {r['duty']}/1000 PC2 "
+                           f"{int(r['base_cv']) / 100:.2f} -> {int(r['min_cv']) / 100:.2f} V break {r['bif']}")
                     worst = max(worst, int(r["base_cv"]) - int(r["min_cv"]))
                     if r["ok"] != "1":
                         failed = (motor, sw, r)
