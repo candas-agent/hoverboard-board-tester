@@ -27,7 +27,7 @@
 #include "board_f103_gen1_dual.h"
 
 #define FW_NAME    "boardtest"
-#define FW_VERSION 2
+#define FW_VERSION 3
 
 RTTStream rtt;
 int powerMode = 0;

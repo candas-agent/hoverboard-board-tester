@@ -70,11 +70,23 @@ static bool arm(MotorUnderTest &mt) {
   return enableMainOutput(mt.timer);
 }
 
-// true while nothing went wrong: no break, PC2 not more than ABORT_DROP_CV below baseCv
+// A single low PC2 reading does not stop a command: on 6427 (4c, 2026-12-01) the 1.5 V pairs stopped at once
+// while the lab supply showed no drop (reading taken during a current pulse, probably). The drop must last
+// ABORT_LOW_MS; the hardware break stays the protection against a short.
+static const uint32_t ABORT_LOW_MS = 2;
+static uint32_t lowSince;   // millis() + 1 when PC2 went low, 0 while it is not
+
+// true while nothing went wrong: no break, PC2 not more than ABORT_DROP_CV below baseCv for ABORT_LOW_MS
 static bool healthy(MotorUnderTest &mt, int baseCv, int *minCv) {
   int v = vbusCentivolts();
   if (v < *minCv) *minCv = v;
-  return !(mt.timer->SR & TIM_SR_BIF) && baseCv - v <= ABORT_DROP_CV;
+  if (mt.timer->SR & TIM_SR_BIF) return false;
+  if (baseCv - v <= ABORT_DROP_CV) {
+    lowSince = 0;
+    return true;
+  }
+  if (lowSince == 0) lowSince = millis() + 1;
+  return millis() + 1 - lowSince < ABORT_LOW_MS;
 }
 
 // motor ready, or an error message and nullptr
@@ -87,6 +99,7 @@ static MotorUnderTest *start(int m) {
     rtt.printf("! DRV %c first\n", m ? 'L' : 'R');
     return nullptr;
   }
+  lowSince = 0;
   return &motors[m];
 }
 

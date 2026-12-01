@@ -100,7 +100,7 @@ class Firmware:
             "HALL": {"seen_l": "7E", "changes_l": "20", "seen_r": "7E", "changes_r": "22"},
         }
         words = text.split()[1:]
-        answers["?"]["v"] = "2"
+        answers["?"]["v"] = "3"
         if name == "GATE":  # only the switch under test on, at duty 1000
             m, sw, duty = words[0], int(words[1]), int(words[2])
             gates = list("000111")
