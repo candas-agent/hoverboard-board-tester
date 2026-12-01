@@ -175,8 +175,8 @@ def stage_power(op, row, args):
             return False
         fw.command("OFF")  # latch released: the board stays off when the supply comes on
 
-    op.say("  Now REMOVE the ST-Link 3.3 V wire (keep GND, SWDIO, SWCLK). Both motors plugged, halls included.")
-    if not op.ask_yes("  Done, and the supply set to 15 V / 100 mA but still OFF?"):
+    if not op.ask_yes("  REMOVE the ST-Link 3.3 V wire now (keep GND, SWDIO, SWCLK). Both motors plugged, halls "
+                      "included. Supply set to 15 V / 100 mA but still OFF. Done?"):
         return False
     row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
     row["idle_ma"] = op.ask_float("  Current on the supply display, button NOT pressed [mA]:")
@@ -224,7 +224,9 @@ def stage_power(op, row, args):
         fw.command("BUZ 500 2000", timeout=3)
         row["buzzer"] = pass_fail(op.ask_yes("  Did you hear the buzzer?"))
 
-        op.say("  Turn BOTH wheels by hand, slowly, for 15 seconds...")
+        op.wait_ok("  Hall sensors: click Start, then turn BOTH wheels by hand, slowly, for 15 seconds.",
+                   button="Start")
+        op.say("  turning wheels: 15 s...")
         hall = fw.command("HALL 15", timeout=20)
         for side in ("l", "r"):
             seen, changes = int(hall[f"seen_{side}"], 16), int(hall[f"changes_{side}"])
@@ -240,7 +242,6 @@ def stage_power(op, row, args):
                                  and op.ask_yes("  Board switched off (supply current back to the idle value)?"))
     if vsw_after > VSW_OFF_MAX:
         row["note"] += f"VSW {vsw_after:.2f} V after OFF; "
-    op.say("  Switch the supply OFF.")
     return True
 
 
@@ -405,7 +406,7 @@ def run(op, args):
             row["result"] = f"error: {e}"
         append_row(args.csv, row)
         op.say(f"  result: {row.get('result')}  (saved to {args.csv})")
-        op.status(f"Board {row.get('mark', '?')}: {row.get('result')}. Unplug the board.")
+        op.status(f"Board {row.get('mark', '?')}: {row.get('result')}. Switch the supply OFF, then unplug the board.")
         if hasattr(swd, "unplug"):  # simulated boards (--fake) leave by themselves
             swd.unplug()
         wait_for(lambda: not swd.board_present(args.probe), float("inf"))
