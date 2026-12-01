@@ -77,6 +77,14 @@ void readGates(int motor, char *out) {
   out[6] = 0;
 }
 
+bool enableMainOutput(TIM_TypeDef *timer) {
+  timer->BDTR |= TIM_BDTR_MOE;
+  // MOE reads back 0 right after the write and 1 a few microseconds later (STM32F103 6427, stage 4a 2026-12-01:
+  // BDTR 1C00 at once, 9C00 after 5 us, no break flag): wait before judging
+  delayMicroseconds(5);
+  return (timer->BDTR & TIM_BDTR_MOE) != 0;
+}
+
 int vbusCentivolts() {
   // centivolts: printf has no float support in this core (newlib nano)
   return (int)(analogRead(PIN_VBUS) * 3.3f / 4095.0f * VBUS_GAIN * 100.0f);

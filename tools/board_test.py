@@ -338,7 +338,7 @@ def stage_gates(op, row, args):
             if bad:
                 row["note"] += f"gates {motor} (R/L read): {' '.join(bad)}; "
 
-        # which timer each break input stops (datasheet: PB12 = TIM1_BKIN, PA6 = TIM8_BKIN; not verified)
+        # which timer each break input stops (datasheet and 6427: PB12 = TIM1, PA6 = TIM8)
         timers = {}
         for pins, name in ((1, "PA6"), (2, "PB12")):
             b = fw.command(f"BRK {pins} 0")

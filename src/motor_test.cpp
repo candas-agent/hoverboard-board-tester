@@ -67,8 +67,7 @@ static void allOff(MotorUnderTest &mt) {
 // input is still active (MOE cannot be set).
 static bool arm(MotorUnderTest &mt) {
   mt.timer->SR = ~TIM_SR_BIF;
-  mt.timer->BDTR |= TIM_BDTR_MOE;
-  return (mt.timer->BDTR & TIM_BDTR_MOE) != 0;
+  return enableMainOutput(mt.timer);
 }
 
 // true while nothing went wrong: no break, PC2 not more than ABORT_DROP_CV below baseCv

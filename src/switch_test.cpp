@@ -9,8 +9,8 @@
  * their off level. The timer runs at 16 kHz, edge aligned, PWM mode 1: the output is active while CNT < CCR.
  *   high side: CCxE=1, CCxP=0 (active high)
  *   low side:  CCxNE=1 alone, CCxNP=1 (active low). RM0008 Table 83 (CCxE=0, CCxNE=1, MOE=1): OCxN = OCxREF xor
- *              CCxNP, so the low side is on while CNT < CCR like the high side. NOT VERIFIED: stage 4a checks it
- *              (duty 0 = off, duty 1000 = on) before any power test.
+ *              CCxNP, so the low side is on while CNT < CCR like the high side. Checked on 6427 (stage 4a,
+ *              2026-12-01): duty 0 = off, duty 1000 = on. Stage 4a checks it on every board before power.
  * Break: BKE=1, BKP=0 (the overcurrent comparators pull PA6 / PB12 low), AOE=0 (re-armed by software only),
  * OSSI=1 with idle levels high 0 / low 1: after a break the timer drives its outputs off.
  *
@@ -87,21 +87,13 @@ static void timerSetup(int m) {
   t->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;
 }
 
-// registers read by the last switchStart (reported by GATE: diagnosis of the MOE set-up)
-static uint32_t bdtrNow, bdtrLater, srLater;
-
 // One switch given to the timer at duty 0. False if the break input is active (MOE cannot be set).
 static bool switchStart(int m, int sw) {
   TIM_TypeDef *t = TIMERS[m];
   int channel = sw % 3;
   timerSetup(m);
   t->CCER = isLow(sw) ? (TIM_CCER_CC1NE | TIM_CCER_CC1NP) << (4 * channel) : TIM_CCER_CC1E << (4 * channel);
-  t->BDTR |= TIM_BDTR_MOE;
-  bdtrNow = t->BDTR;
-  delayMicroseconds(5);   // MOE did not read back at once on 6427 (4a, 2026-12-01): read it again a bit later
-  bdtrLater = t->BDTR;
-  srLater = t->SR;
-  if (!(bdtrLater & TIM_BDTR_MOE)) return false;
+  if (!enableMainOutput(t)) return false;
   setPinAlternate(GATE_PINS[m][sw], true);
   return true;
 }
@@ -149,9 +141,8 @@ void cmdGate(int m, const int *n) {
   readGates(0, gr);
   readGates(1, gl);
   switchStop(m, sw);
-  rtt.printf("= GATE m=%c sw=%d duty=%d moe=%d gates_r=%s gates_l=%s bdtr=%04lX bdtr5us=%04lX sr=%04lX\n",
-             m ? 'L' : 'R', sw, duty, started ? 1 : 0, gr, gl, (unsigned long)bdtrNow, (unsigned long)bdtrLater,
-             (unsigned long)srLater);
+  rtt.printf("= GATE m=%c sw=%d duty=%d moe=%d gates_r=%s gates_l=%s\n", m ? 'L' : 'R', sw, duty, started ? 1 : 0,
+             gr, gl);
 }
 
 void cmdBreak(const int *n) {

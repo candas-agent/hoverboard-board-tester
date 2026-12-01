@@ -26,9 +26,11 @@
 #define PIN_U3_TX        PB10
 #define PIN_U3_RX        PB11
 
-// Overcurrent comparators (NPN on the DC shunt, active low): timer break inputs
-#define PIN_BREAK_RIGHT  PA6    // TIM1_BKIN
-#define PIN_BREAK_LEFT   PB12   // TIM8_BKIN
+// Overcurrent comparators (NPN on the DC shunt, active low): timer break inputs. Timers measured in stage 4a
+// (6427, STM32F103RC, 2026-12-01: PB12 low breaks TIM1, PA6 low breaks TIM8), as in the datasheet. Named after the
+// motor of their timer; which motor's shunt drives each comparator is not verified (schematic).
+#define PIN_BREAK_RIGHT  PB12   // TIM1_BKIN
+#define PIN_BREAK_LEFT   PA6    // TIM8_BKIN
 
 // Hall sensors: inputs, no pull (EFeru setup.c). Powered by the board, not by the ST-Link 3.3 V.
 #define PIN_HALL_L_U     PB5

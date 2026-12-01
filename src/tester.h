@@ -15,6 +15,8 @@ void readGates(int motor, char *out);
 int hallState(int motor);
 // bus voltage read on PC2 (after the TIP127 switch), in centivolts
 int vbusCentivolts();
+// sets MOE (TIM1 / TIM8 outputs enabled). False if it does not stay set: break input active.
+bool enableMainOutput(TIM_TypeDef *timer);
 
 // power stage commands (switch_test.cpp: stages 4a and 4b, motor_test.cpp: stages 4c to 5)
 // n[] holds the numeric arguments after the motor letter
