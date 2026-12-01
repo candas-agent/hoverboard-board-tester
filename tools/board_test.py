@@ -61,15 +61,18 @@ SW_ORDER = [3, 4, 5, 0, 1, 2]   # low sides first: a high side test turns its lo
 SW_NAMES = ["UH", "VH", "WH", "UL", "VL", "WL"]
 MOTOR_SUPPLY = "24 V / 1 A"
 PAIRS = [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)]   # (high side phase, low side phase)
-PAIR_CV = 60                # 0.6 V: ~0.4-0.9 A (foc-testbench measurement 2026-11-19)
+# The dead time (dead_zone 0.01335 of the 16 kHz period = 0.83 us) eats ~0.35 V at 26 V on each switching phase:
+# 0.6 V pairs and 0.3 V open loop barely moved the wheel of 6427 (4c, 2026-12-01: halls 4,4,5,1,3,3, open loop 0
+# changes). The supply sees duty x phase current only, far below its 1 A limit.
+PAIR_CV = 150               # PROVISIONAL: 1.5 V
 PAIR_MS = 500
-OL_CV = 30                  # open loop 0.3 V
+OL_CV = 150                 # PROVISIONAL: open loop 1.5 V
 OL_CRAD = 200               # 2 rad/s: 2 x 15 pole pairs / 2 pi x 6 = ~29 hall changes per second
 OL_SECONDS = 3
 OL_MIN_CHANGES = 40         # PROVISIONAL (~86 expected in 3 s)
 FOC_SUPPLY = "24 V / 2 A"
-FOC_ALIGN_CV = 50           # voltage_sensor_align 0.5 V
-FOC_CV = 100                # 1 V torque voltage
+FOC_ALIGN_CV = 150          # PROVISIONAL: voltage_sensor_align 1.5 V (0.5 V would be lost in the dead time)
+FOC_CV = 200                # PROVISIONAL: 2 V torque voltage
 FOC_SECONDS = 5
 FOC_MIN_CRAD = 100          # PROVISIONAL: 1 rad/s mean velocity, of the sign of the voltage
 
@@ -419,9 +422,11 @@ def stage_switches(op, row, args):
     try:
         with swd.Firmware(args.elf, args.probe) as fw:
             failed = None
+            worst = 0   # largest PC2 drop of a passed ramp, centivolts: to set SW_DROP_CV
             for motor in "RL":
                 for sw in SW_ORDER:
                     r = fw.command(f"SW {motor} {sw} {SW_DROP_CV}", timeout=5)
+                    worst = max(worst, int(r["base_cv"]) - int(r["min_cv"]))
                     if r["ok"] != "1":
                         failed = (motor, sw, r)
                         break
@@ -436,7 +441,8 @@ def stage_switches(op, row, args):
                 row["sw_detail"] += f" (motor plugged: the short can be anywhere on motor {motor}, check with stage 1)"
             op.say(f"  FAIL: {row['sw_detail']}. Stopped: no other MOSFET switched on.")
         else:
-            row["sw_detail"] = "12 switches, no drop" + (" (motors plugged)" if plugged else "")
+            row["sw_detail"] = (f"12 switches, largest PC2 drop {worst / 100:.2f} V"
+                                + (" (motors plugged)" if plugged else ""))
     finally:
         power_off(op, args)
     return True
