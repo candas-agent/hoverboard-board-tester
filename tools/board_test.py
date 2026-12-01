@@ -66,10 +66,11 @@ PAIRS = [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)]   # (high side phase, l
 # changes). The supply sees duty x phase current only, far below its 1 A limit.
 PAIR_CV = 150               # PROVISIONAL: 1.5 V
 PAIR_MS = 500
-OL_CV = 150                 # PROVISIONAL: open loop 1.5 V
-OL_CRAD = 200               # 2 rad/s: 2 x 15 pole pairs / 2 pi x 6 = ~29 hall changes per second
+OL_CV = 200                 # PROVISIONAL: open loop 2 V
+OL_CRAD = 50                # 0.5 rad/s: 0.5 x 15 pole pairs / 2 pi x 6 = ~7 hall changes per second (2 rad/s: the wheel
+                            # of 6427 only jerked at 1.5 V, no hall change)
 OL_SECONDS = 3
-OL_MIN_CHANGES = 40         # PROVISIONAL (~86 expected in 3 s)
+OL_MIN_CHANGES = 10         # PROVISIONAL (~21 expected in 3 s)
 FOC_SUPPLY = "24 V / 2 A"
 FOC_ALIGN_CV = 150          # PROVISIONAL: voltage_sensor_align 1.5 V (0.5 V would be lost in the dead time)
 FOC_CV = 200                # PROVISIONAL: 2 V torque voltage
@@ -462,10 +463,30 @@ def start_driver(op, fw, motor, row, details):
     return False
 
 
+HALL_ORDER = [1, 3, 2, 6, 4, 5]   # hall states along one direction of rotation (motor_test.cpp HALL_INDEX)
+
+
+def pairs_turn(halls):
+    """True when the second round of pairs turned the rotor one electrical turn, in steps of 0 to 2 hall states.
+
+    Each pair turns the field by 60 degrees. On 6427 the pair positions fall on hall edges: the state read moves
+    by 0, 1 or 2 per pair (4c, 2026-12-02: 6,5,5,1,2,2), so 6 distinct states is not the test. A pair that makes
+    no current (MOSFET not conducting) makes the rotor jump 180 degrees at the next pair: a step of 3."""
+    if any(h not in HALL_ORDER for h in halls):
+        return False
+    index = [HALL_ORDER.index(h) for h in halls[len(PAIRS) - 1:]]   # last of round 1, then round 2
+    steps = [(b - a + 6) % 6 for a, b in zip(index, index[1:])]
+    steps = [s - 6 if s > 3 else s for s in steps]                   # -2..3
+    if any(abs(s) > 2 for s in steps):
+        return False
+    return abs(sum(steps)) == 6 and not (min(steps) < 0 < max(steps))
+
+
 def run_pairs(fw, motor):
-    """The 6 pairs, stopped at the first one that fails. Returns (all ok, hall states, failure text)."""
+    """The 6 pairs twice (round 1 sets the rotor), stopped at the first one that fails.
+    Returns (all ok, hall states, failure text)."""
     halls = []
-    for hi, lo in PAIRS:
+    for hi, lo in PAIRS + PAIRS:
         r = fw.command(f"PAIR {motor} {hi} {lo} {PAIR_CV} {PAIR_MS}", timeout=3)
         halls.append(int(r["hall"]))
         third = 3 - hi - lo
@@ -493,7 +514,7 @@ def stage_motors(op, row, args):
                     break
                 # each pair aligns the rotor on its own position: 6 distinct hall states when every MOSFET conducts
                 ok, halls, failure = run_pairs(fw, motor)
-                row[f"pair_{side}"] = pass_fail(ok and sorted(halls) == [1, 2, 3, 4, 5, 6])
+                row[f"pair_{side}"] = pass_fail(ok and pairs_turn(halls))
                 details.append(f"{motor} halls {','.join(map(str, halls))} {failure}".strip())
                 if not ok:
                     op.say(f"  motor {motor}: {details[-1]}. Stopped.")
