@@ -47,6 +47,7 @@ VBUS_BELOW_MAX = 3.0        # V, PC2 at most this much below the supply voltage 
 VBUS_ABOVE_MAX = 0.5        # V, PC2 at most this much above it
 VSW_OFF_MAX = 1.0           # V on PC2 when the board is off
 VSW_ON_MIN = 0.5            # fraction of the supply voltage on PC2 when the board is on (latch holds)
+VSW_BOARD_ON = 10.0         # V on PC2: the board is already on (latch or button) at the start of a power stage
 # Power button on PA1, through R2 51k from the button divider (~supply x 2/32: 1.5 V at 24 V, 0.91 V measured at
 # 15 V). Below the digital input threshold of the MCU at 24 V, so it is read with the ADC (12 bits, 3.3 V).
 BUTTON_ADC_MIN = 400        # ~0.32 V: pressed above, released below
@@ -371,6 +372,19 @@ def power_on(op, args, row, supply, setup):
         op.say(f"  stages 4b to 5 run on STM32 boards only for now (GD32 later): skipped ({row.get('chip')})")
         row["note"] += "stages 4b-5 skipped: not an STM32; "
         return False
+    # Without the 3.3 V wire the tool only sees a board that is on: the operator switched it on to start here.
+    if swd.board_present(args.probe):
+        with swd.Firmware(args.elf, args.probe) as fw:
+            if not check_firmware(op, fw, row):
+                return False
+            vsw = vsw_volts(fw.command("ADC"))
+        if vsw > VSW_BOARD_ON:
+            op.say(f"  board already on (bus after the TIP127: {vsw:.1f} V): no power-up sequence")
+            if not op.ask_yes(f"  ST-Link 3.3 V wire removed? {setup}? Supply set to {supply} (CHECK THE CURRENT "
+                              "LIMIT)?"):
+                return False
+            row["supply_v"] = op.ask_float("  Supply voltage shown on the supply [V]:")
+            return True
     if not op.ask_yes("  Supply OFF?"):
         return False
     if swd.board_present(args.probe):  # MCU powered by the 3.3 V wire or the probe lines
