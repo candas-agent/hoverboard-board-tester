@@ -219,6 +219,7 @@ class Firmware:
         self.probe_id = probe_id
         self.session = None
         self._buf = b""
+        self.answered = False   # the firmware answered a command in this session
 
     def __enter__(self):
         from pyocd.debug.rtt import RTTControlBlock
@@ -275,10 +276,13 @@ class Firmware:
                 break
             if line.startswith("! "):
                 raise RuntimeError(f"firmware error for '{text}': {line[2:]}")
-            if line.startswith("# ") and line.endswith(" ready"):
+            # the start-up line is still in the buffer when the session opens just after a reset: a restart only
+            # once the firmware has already answered in this session
+            if line.startswith("# ") and line.endswith(" ready") and self.answered:
                 raise RuntimeError(f"the board restarted during '{text}' (logic supply dropped?)")
             # the answer to this command, not a late answer to an earlier one
             if line.startswith("= ") and line[2:].split()[:1] == text.split()[:1]:
+                self.answered = True
                 return parse_answer(line[2:])
             # "# ..." messages and anything else are ignored
         raise TimeoutError(f"no answer to '{text}'")
