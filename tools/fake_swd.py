@@ -13,6 +13,7 @@ PLUG_DELAY = 3.0        # s between the end of a board and the next one
 _boards = 0             # boards plugged so far
 _present_since = time.time() + PLUG_DELAY
 _locked = True
+_latch = True           # the firmware sets the latch at start; PC2 reads the logic supply only while it holds
 
 
 def _uid():
@@ -52,6 +53,12 @@ def unlock(probe_id=None):
     return True, "unlocked, flash erased (OBR 03FFFFFC) (fake)"
 
 
+def reset(probe_id=None):
+    global _latch
+    time.sleep(0.3)
+    _latch = True  # the firmware sets the latch at start (the operator holds the button)
+
+
 def flash(elf_path, probe_id=None):
     time.sleep(2)
     return True, "flashed (fake)"
@@ -73,6 +80,7 @@ class Firmware:
         pass
 
     def command(self, text, timeout=2.0):
+        global _latch
         name = text.split()[0]
         time.sleep(0.2)
         if name == "?":
@@ -84,11 +92,11 @@ class Firmware:
             "IN": {"charger": "1", "break_l": "1", "break_r": "1", "button": button},
             "UART": {"u2_to_u3": "32", "u3_to_u2": "32", "echo_u2": "0", "echo_u3": "0", "of": "32"},
             "ADC": {"dc_l": "2010", "dc_r": "2030", "vds_lu": "1990", "vds_lv": "2000", "vds_ru": "2005",
-                    "vds_rv": "1995", "vbus_cv": "1500"},
+                    "vds_rv": "1995", "vbus_cv": "1480" if _latch else "3"},
             "HALL": {"seen_l": "7E", "changes_l": "20", "seen_r": "7E", "changes_r": "22"},
         }
         if name == "HALL":
             time.sleep(2)
         if name == "OFF":
-            unplug()  # the latch releases: the MCU stops answering
+            _latch = False  # the MCU keeps answering, powered by the probe lines (as on the bench)
         return dict(answers.get(name, {}), args=[])

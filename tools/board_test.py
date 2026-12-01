@@ -32,6 +32,8 @@ from operator_io import ConsoleOperator  # noqa: E402
 
 FW_VERSION = "1"            # test firmware version expected (src/main.cpp FW_VERSION)
 VBUS_TOLERANCE = 0.05       # bus voltage read by the board vs supply voltage entered
+VSW_OFF_MAX = 1.0           # V on PC2 (logic supply +VSW) when the board is off
+VSW_ON_MIN = 0.5            # fraction of the supply voltage on PC2 when the board is on (latch holds)
 HALL_ALL_STATES = 0x7E      # bits 1..6: the 6 valid hall states seen
 
 # one row per test session; empty = not run in that session
@@ -161,41 +163,63 @@ def stage_logic(op, row, args):
 
 
 def stage_power(op, row, args):
+    # The MCU is first powered by the ST-Link 3.3 V. Once that wire is removed it often keeps running, powered
+    # through the SWDIO / SWCLK lines. So the test never relies on the MCU starting by itself: it releases the
+    # latch before the supply is switched on, and resets the MCU over SWD while the button is held.
+    # PC2 (bus voltage divider) is after the TIP127: it reads the logic supply +VSW, ~0 V when the board is off.
     op.say("\n--- Stage 3: power (lab supply 15 V, current limit 100 mA)")
-    op.say("  REMOVE the ST-Link 3.3 V wire (keep GND, SWDIO, SWCLK), motors plugged.")
-    if not op.ask_yes("  Done, supply set to 15 V / 100 mA but still OFF?"):
+    if not op.ask_yes("  Supply OFF and the ST-Link 3.3 V wire still plugged?"):
+        return False
+    with swd.Firmware(args.elf, args.probe) as fw:
+        if not check_firmware(op, fw, row):
+            return False
+        fw.command("OFF")  # latch released: the board stays off when the supply comes on
+
+    op.say("  Now REMOVE the ST-Link 3.3 V wire (keep GND, SWDIO, SWCLK). Both motors plugged, halls included.")
+    if not op.ask_yes("  Done, and the supply set to 15 V / 100 mA but still OFF?"):
         return False
     row["supply_v"] = op.ask_float("  Switch the supply ON. Supply voltage [V]:")
     row["idle_ma"] = op.ask_float("  Current on the supply display, button NOT pressed [mA]:")
     if row["idle_ma"] > 20:
         op.say("  WARNING: current flows while the board is off (leak or short on the power stage)")
         row["note"] += f"idle {row['idle_ma']} mA; "
+    if swd.board_present(args.probe):  # MCU still running, powered by the probe lines
+        vsw_off = read_vsw(args)
+        op.say(f"  logic supply with the button not pressed: {vsw_off:.2f} V (expected ~0)")
+        if vsw_off > VSW_OFF_MAX:
+            row["note"] += f"VSW {vsw_off:.2f} V while off (TIP127 leak?); "
 
-    op.say("  Press the power button and KEEP IT PRESSED...")
-    if not wait_for(lambda: swd.board_present(args.probe), 30):
+    op.wait_ok("  Press the power button and KEEP IT PRESSED.", button="Holding it")
+    if not wait_for(lambda: swd.board_present(args.probe), 10):
         op.say("  the MCU does not answer: no logic supply (button, TIP127, regulators?)")
         row["boot_button"] = "FAIL"
         return False
+    swd.reset(args.probe)  # the firmware starts again with the button held: it reads it and sets the latch
     with swd.Firmware(args.elf, args.probe) as fw:
         ident = check_firmware(op, fw, row)
         if not ident:
             return False
         row["boot_button"] = pass_fail(ident.get("boot_button") == "1")
         held = fw.command("IN")["button"] == "1"
-        op.wait_ok("  Release the button.")
-        try:
-            released = fw.command("IN")["button"] == "0"
-        except Exception:
-            # no answer with the button released: the latch does not hold the logic supply
-            row["latch"] = "FAIL"
-            return True
-        row["button"] = pass_fail(held and released)
-        row["latch"] = "PASS"
+        vsw_held = vsw_volts(fw.command("ADC"))
+        op.say(f"  logic supply with the button pressed: {vsw_held:.2f} V")
 
+        op.wait_ok("  Release the button.", button="Released")
+        released = fw.command("IN")["button"] == "0"
+        row["button"] = pass_fail(held and released)
         adc = record_adc(fw, row)
-        row["vbus_v"] = int(adc["vbus_cv"]) / 100.0
+        row["vbus_v"] = vsw_volts(adc)
+        # the MCU answers even if the latch failed (probe lines): the logic supply tells whether it holds
+        row["latch"] = pass_fail(row["vbus_v"] > VSW_ON_MIN * row["supply_v"])
+        if row["latch"] == "FAIL":
+            op.say(f"  the logic supply dropped to {row['vbus_v']:.2f} V: the latch does not hold the board on")
+            return True
         row["vbus"] = pass_fail(abs(row["vbus_v"] - row["supply_v"]) <= VBUS_TOLERANCE * row["supply_v"])
         op.say(f"  bus voltage read by the board: {row['vbus_v']:.2f} V (supply {row['supply_v']} V)")
+        vsw_meter = op.ask("  Optional: +VSW measured with the multimeter on pin 1 of a side connector [V] "
+                           "(empty to skip)?")
+        if vsw_meter:
+            row["note"] += f"VSW meter {vsw_meter} V; "
 
         fw.command("BUZ 500 2000", timeout=3)
         row["buzzer"] = pass_fail(op.ask_yes("  Did you hear the buzzer?"))
@@ -209,14 +233,24 @@ def stage_power(op, row, args):
                 row["note"] += f"hall_{side} seen={hall[f'seen_{side}']} changes={changes}; "
 
         fw.command("OFF")
-    # the latch released: the logic supply goes off. The MCU may still answer on SWD, back-powered through the
-    # SWDIO / SWCLK lines, so the operator checks the supply current.
     time.sleep(1)
-    row["latch_off"] = pass_fail(op.ask_yes("  Board switched off (supply current back to the idle value)?"))
-    if row["latch_off"] == "PASS" and swd.board_present(args.probe):
-        row["note"] += "MCU still answers on SWD after switch-off (back-powered by the probe?); "
+    # the logic supply must be gone. If the MCU still answers (probe lines), it can measure it.
+    vsw_after = read_vsw(args) if swd.board_present(args.probe) else 0.0
+    row["latch_off"] = pass_fail(vsw_after <= VSW_OFF_MAX
+                                 and op.ask_yes("  Board switched off (supply current back to the idle value)?"))
+    if vsw_after > VSW_OFF_MAX:
+        row["note"] += f"VSW {vsw_after:.2f} V after OFF; "
     op.say("  Switch the supply OFF.")
     return True
+
+
+def vsw_volts(adc):
+    return int(adc["vbus_cv"]) / 100.0
+
+
+def read_vsw(args):
+    with swd.Firmware(args.elf, args.probe) as fw:
+        return vsw_volts(fw.command("ADC"))
 
 
 def check_firmware(op, fw, row):

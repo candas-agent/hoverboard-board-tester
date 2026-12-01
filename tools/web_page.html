@@ -41,6 +41,9 @@
   .locked { color: var(--warn); font-weight: 600; }
   #question.active { border: 2px solid var(--accent); }
   #qtext { font-size: 18px; margin: 4px 0 12px; white-space: pre-wrap; }
+  #qcontext { font-size: 14px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 10px; }
+  #qcontext:empty { display: none; }
+  #qcontext div { margin: 2px 0; }
   #qtext.unlock { color: var(--fail); font-weight: 600; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, input { font: inherit; border-radius: 8px; }
@@ -89,6 +92,7 @@
       <h2>Question</h2>
       <div id="noq" class="muted">Nothing to answer.</div>
       <div id="q" hidden>
+        <div id="qcontext"></div>
         <div id="qtext"></div>
         <div class="controls" id="qcontrols"></div>
       </div>
@@ -142,6 +146,7 @@ function showQuestion(q) {
   const text = $("qtext"), box = $("qcontrols");
   text.textContent = q.text.trim();
   text.className = q.kind === "unlock" ? "unlock" : "";
+  $("qcontext").replaceChildren(...(q.context || []).map(line => el("div", {}, line)));
   box.replaceChildren();
 
   if (q.kind === "yes") {
@@ -152,7 +157,7 @@ function showQuestion(q) {
     box.append(yes, no);
     (q.default === "n" ? no : yes).focus();
   } else if (q.kind === "ok") {
-    const done = el("button", { className: "primary" }, "Done");
+    const done = el("button", { className: "primary" }, q.button || "Done");
     done.onclick = () => answer("");
     box.append(done);
     done.focus();

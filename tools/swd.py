@@ -173,6 +173,15 @@ def unlock(probe_id=None):
     return True, f"unlocked, flash erased (OBR {obr:08X})"
 
 
+def reset(probe_id=None):
+    """Resets the MCU (the program starts again)."""
+    session = _session(probe_id=probe_id)
+    if session is None:
+        raise RuntimeError("no debug probe found")
+    with session:
+        session.board.target.reset()
+
+
 def flash(elf_path, probe_id=None):
     """Programs the ELF and resets the board (pyOCD command line). Returns (ok, last output lines)."""
     cmd = [sys.executable, "-m", "pyocd", "flash", "-t", FLASH_TARGET, "--format", "elf", elf_path]
