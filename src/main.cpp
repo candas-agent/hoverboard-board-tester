@@ -9,7 +9,7 @@
  * so all MOSFETs stay off.
  *
  * Commands:
- *   ?              identification: firmware version, MCU unique ID, CPUID
+ *   ?              identification: firmware version, MCU unique ID, CPUID, button level at start-up
  *   LED <0|1>      status LED
  *   IN             digital inputs: button, charger, break inputs, hall states
  *   ADC            raw 12-bit ADC values and bus voltage
@@ -26,6 +26,8 @@
 #define FW_VERSION 1
 
 static RTTStream rtt;
+// button level read at the very start: high when the board was switched on with the button
+static int bootButton = -1;
 static HardwareSerial uart2(PIN_U2_RX, PIN_U2_TX);
 static HardwareSerial uart3(PIN_U3_RX, PIN_U3_TX);
 
@@ -35,8 +37,8 @@ static HardwareSerial uart3(PIN_U3_RX, PIN_U3_TX);
 static void cmdIdentify() {
   // unique ID: 96 bits at 0x1FFFF7E8 (RM0008, "Device electronic signature"), CPUID: Cortex-M3 SCB register
   const uint32_t *uid = (const uint32_t *)0x1FFFF7E8;
-  rtt.printf("= ? fw=%s v=%d uid=%08lX%08lX%08lX cpuid=%08lX\n", FW_NAME, FW_VERSION,
-             (unsigned long)uid[0], (unsigned long)uid[1], (unsigned long)uid[2], (unsigned long)SCB->CPUID);
+  rtt.printf("= ? fw=%s v=%d uid=%08lX%08lX%08lX cpuid=%08lX boot_button=%d\n", FW_NAME, FW_VERSION,
+             (unsigned long)uid[0], (unsigned long)uid[1], (unsigned long)uid[2], (unsigned long)SCB->CPUID, bootButton);
 }
 
 static void cmdLed(int on) {
@@ -62,21 +64,24 @@ static void cmdAdc() {
   int vbus = analogRead(PIN_VBUS);
   // centivolts: printf has no float support in this core (newlib nano)
   int centivolts = (int)(vbus * 3.3f / 4095.0f * VBUS_GAIN * 100.0f);
-  rtt.printf("= ADC vbus=%d dc_l=%d dc_r=%d button=%d vds_lu=%d vds_lv=%d vds_ru=%d vds_rv=%d vbus_v=%.2f\n",
+  rtt.printf("= ADC vbus=%d dc_l=%d dc_r=%d button=%d vds_lu=%d vds_lv=%d vds_ru=%d vds_rv=%d vbus_cv=%d\n",
              vbus, analogRead(PIN_DC_LEFT), analogRead(PIN_DC_RIGHT), analogRead(PIN_BUTTON),
              analogRead(PIN_VDS_L_U), analogRead(PIN_VDS_L_V), analogRead(PIN_VDS_R_U), analogRead(PIN_VDS_R_V),
              centivolts);
+  // analogRead left PA1 in analog mode, where digitalRead always reads 0: back to a digital input
+  pinMode(PIN_BUTTON, INPUT);
 }
 
 // Sends a test pattern on one port and checks what the other port receives.
-// Returns the number of bytes received correctly (64 = all good).
+// Returns the number of bytes received correctly (32 = all good).
 static int uartTransfer(HardwareSerial &tx, HardwareSerial &rx, HardwareSerial &other, int *echo) {
-  const int n = 64;
+  // 32 bytes: the RX ring buffer (SERIAL_RX_BUFFER_SIZE 64, core HardwareSerial.h) holds at most 63
+  const int n = 32;
   while (rx.available()) rx.read();
   while (other.available()) other.read();
   for (int i = 0; i < n; i++) tx.write((uint8_t)(i * 37 + 5));  // all bit patterns change from byte to byte
   tx.flush();
-  delay(10);  // 64 bytes at 115200 baud take ~5.6 ms
+  delay(10);  // 32 bytes at 115200 baud take ~2.8 ms
   int good = 0;
   for (int i = 0; i < n && rx.available(); i++) {
     if (rx.read() == (uint8_t)(i * 37 + 5)) good++;
@@ -92,7 +97,7 @@ static void cmdUart() {
   int echo2, echo3;
   int ok23 = uartTransfer(uart2, uart3, uart2, &echo2);
   int ok32 = uartTransfer(uart3, uart2, uart3, &echo3);
-  rtt.printf("= UART u2_to_u3=%d u3_to_u2=%d echo_u2=%d echo_u3=%d of=64\n", ok23, ok32, echo2, echo3);
+  rtt.printf("= UART u2_to_u3=%d u3_to_u2=%d echo_u2=%d echo_u3=%d of=32\n", ok23, ok32, echo2, echo3);
 }
 
 static void cmdBuzzer(int ms, int hz) {
@@ -162,10 +167,11 @@ void setup() {
   // first: hold the logic supply on, the button may be released at any time
   pinMode(PIN_LATCH, OUTPUT);
   digitalWrite(PIN_LATCH, HIGH);
+  pinMode(PIN_BUTTON, INPUT);
+  bootButton = digitalRead(PIN_BUTTON);
 
   pinMode(PIN_LED, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
-  pinMode(PIN_BUTTON, INPUT);
   pinMode(PIN_CHARGER, INPUT_PULLUP);
   pinMode(PIN_BREAK_LEFT, INPUT);
   pinMode(PIN_BREAK_RIGHT, INPUT);

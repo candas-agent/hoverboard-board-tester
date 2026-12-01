@@ -3,18 +3,44 @@
 Automated test bench for **dual-motor (gen 1) hoverboard mainboards** (STM32F103RC/VC, GD32F103RC): find out which
 boards are good, repairable or dead, and keep a per-board history across repairs.
 
-Status: **planning**, nothing usable yet.
+Status: **logic and power-up stages written, not tested on hardware yet**. MOSFET and FOC stages to come.
 
-## Planned
-- Board identified by the MCU 96-bit unique ID read over SWD (ST-Link): a new board is detected when plugged, a known
-  board shows its history and can resume from the failed step after a repair.
-- Test firmware based on [SimpleFOC](https://github.com/simplefoc/Arduino-FOC), driven from a Python host script:
-  - power-up checks with a current-limited lab supply (bus voltage read by the board itself);
-  - MOSFETs switched one at a time to find shorts, then high/low pairs with a motor (DC shunt and phase current amps);
-  - hall sensors, power button and latch, buzzer, LED, USART2 ↔ USART3 loopback cable;
-  - open-loop spin, then a short FOC run on both motors.
-- Results appended to a local CSV (one row per board and run).
+## How it works
+- The board is identified by the MCU 96-bit unique ID read over SWD (ST-Link). A new board is detected when it is
+  plugged, and gets a short mark to write on it with a pen. A known board shows its history and the tool proposes to
+  resume at the first stage that did not pass (e.g. after a repair).
+- A **locked** board (read protection, usually the original firmware) is never erased by the tool: it stops.
+- The test firmware (`src/main.cpp`) answers commands over SEGGER RTT through the ST-Link, so the USARTs are free to
+  be tested. The host tool (`tools/board_test.py`) drives the sequence and asks the operator for the manual steps.
+- Results are appended to a CSV file kept out of the repository (one row per board and session).
+
+| Stage | Setup | Checks |
+|---|---|---|
+| 1 diode | nothing powered | diode test of the power stage with a multimeter (entered by hand) |
+| 2 logic | supply off, ST-Link 3.3 V | flash, LED, charger input, overcurrent inputs, USART2 ↔ USART3, ADC values |
+| 3 power | ST-Link 3.3 V wire removed, supply 15 V / 100 mA | idle current, button and power latch, bus voltage, buzzer, hall sensors, switch-off |
+| 4 (to do) | supply 15 V / 0.5–1 A, motors | each MOSFET alone, high/low pairs, phase current amps vs DC shunt, open loop |
+| 5 (to do) | same | short FOC run on both motors |
+
+## Wiring
+- ST-Link on the SWD header: SWDIO, GND, SWCLK, and 3V3 for stage 2 only.
+- Crossed cable between the two side connectors: USART2 TX (PA2) → USART3 RX (PB11), USART3 TX (PB10) → USART2 RX (PA3),
+  GND. **Do not connect pin 1** (+VSW, ~15 V).
+- Both motors (phases and hall sensors) plugged for stage 3 and later.
+
+## Usage
+Build the firmware (GitHub Actions, or `pio run -e boardtest_f103`), then:
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r tools\requirements.txt
+.venv\Scripts\python tools\board_test.py --elf .pio\build\boardtest_f103\firmware.elf --csv C:\path\to\board-tests.csv
+```
 
 ## Safety
 The power stage is always connected to the supply: use a current-limited bench supply and check the MOSFETs with a
-multimeter (diode mode) before powering a damaged board.
+multimeter (diode mode) before powering a damaged board. A current limit does not limit the discharge of the bus
+capacitors into a shorted leg. Never connect the ST-Link 3.3 V while the board is supplied.
+
+## License
+MIT
