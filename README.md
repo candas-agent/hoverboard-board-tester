@@ -3,8 +3,8 @@
 Automated test bench for **dual-motor (gen 1) hoverboard mainboards** (STM32F103RC/VC, GD32F103RC): find out which
 boards are good, repairable or dead, and keep a per-board history across repairs.
 
-Status: stages 1 to 3 checked on boards. Stages 4a to 5 (MOSFETs, motors, FOC) written, **not tested on hardware
-yet**; stages 4b to 5 run on STM32 boards only for now.
+Status: stages 1 to 5 checked on an STM32 board. On GD32: stages 1, 2 and 4a checked; stages 3 to 5 **not tested
+yet** (same firmware, built with the STM32 core).
 
 ## How it works
 - The board is identified by the MCU 96-bit unique ID read over SWD (ST-Link). A new board is detected when it is

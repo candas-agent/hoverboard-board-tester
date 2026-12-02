@@ -5,8 +5,8 @@ Simulated boards with the same functions as swd.py, to try board_test.py and the
 
 A board appears a few seconds after start, and again a few seconds after the previous one is "unplugged" (the
 end of its test). The first board is locked (to try the unlock button), the next ones are open. Every board
-passes all tests (stages 1 to 5); the UID changes from board to board. Unlocked boards report an STM32 (stages 4b
-to 5 refuse GD32 boards for now).
+passes all tests (stages 1 to 5); the UID changes from board to board. Odd boards report a GD32, even boards an
+STM32.
 """
 import time
 
@@ -45,7 +45,7 @@ def read_identity(probe_id=None):
     return {"cpuid": 0x412FC231, "idcode": 0x13090414, "obr": 0x03FFFFFE if _locked else 0x03FFFFFC,
             "flash_kb": None if _locked else 256, "uid": None if _locked else _uid(),
             "protection": "locked" if _locked else "open",
-            "chip": "GD32 dev 414 ? KB (fake)" if _locked else "STM32F1 dev 414 256 KB (fake)"}
+            "chip": f"{'GD32' if _boards % 2 else 'STM32'} dev 414 {'?' if _locked else 256} KB (fake)"}
 
 
 def unlock(probe_id=None):
